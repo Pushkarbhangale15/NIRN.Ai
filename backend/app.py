@@ -66,6 +66,10 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # X-Doc-Password carries the password-protected export's password back
+    # to the frontend banner (see export_docx.py) — browsers hide custom
+    # response headers from fetch()/XHR unless explicitly exposed here.
+    expose_headers=["X-Doc-Password"],
 )
 
 # slowapi rate limiting — currently only /api/auth/login opts in

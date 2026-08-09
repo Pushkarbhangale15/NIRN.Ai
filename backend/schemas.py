@@ -487,6 +487,7 @@ class MarkResolvedResponse(BaseModel):
 
 class ExportDocxRequest(BaseModel):
     draft_id: uuid.UUID
+    protect: bool = False
 
 
 class AdminSummaryCounts(BaseModel):

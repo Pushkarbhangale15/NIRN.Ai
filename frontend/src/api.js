@@ -210,13 +210,13 @@ export const api = {
     }),
 
   // ── Export ───────────────────────────────────────────────────
-  exportDocx: async (draftId) => {
+  exportDocx: async (draftId, { protect = false } = {}) => {
     const headers = { "Content-Type": "application/json" };
     if (_authToken) headers["Authorization"] = `Bearer ${_authToken}`;
     const res = await fetch("/api/export/docx", {
       method: "POST",
       headers,
-      body: JSON.stringify({ draft_id: draftId }),
+      body: JSON.stringify({ draft_id: draftId, protect }),
     });
     if (!res.ok) {
       let detail = `Export failed (${res.status})`;
@@ -229,8 +229,40 @@ export const api = {
     const disposition = res.headers.get("Content-Disposition") || "";
     const match = disposition.match(/filename="?([^"]+)"?/);
     const filename = match ? match[1] : `GR_${draftId}.docx`;
+    const password = res.headers.get("X-Doc-Password") || null;
     const blob = await res.blob();
-    return { blob, filename };
+    return { blob, filename, password };
+  },
+
+  // Locks an already-rendered PDF (built client-side — see
+  // utils/pdfExport.js) with the officer's password. Same auth/ownership
+  // rule as exportDocx; the backend never sees or regenerates the draft
+  // content, only the finished PDF bytes.
+  protectPdf: async (draftId, pdfBlob) => {
+    const headers = {};
+    if (_authToken) headers["Authorization"] = `Bearer ${_authToken}`;
+    const formData = new FormData();
+    formData.append("draft_id", draftId);
+    formData.append("file", pdfBlob, "draft.pdf");
+    const res = await fetch("/api/export/pdf/protect", {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+    if (!res.ok) {
+      let detail = `Export failed (${res.status})`;
+      try {
+        const body = await res.json();
+        if (body.detail) detail = typeof body.detail === "string" ? body.detail : "Could not protect the PDF.";
+      } catch { /* keep default detail */ }
+      throw new Error(detail);
+    }
+    const disposition = res.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^"]+)"?/);
+    const filename = match ? match[1] : `GR_${draftId}_protected.pdf`;
+    const password = res.headers.get("X-Doc-Password") || null;
+    const blob = await res.blob();
+    return { blob, filename, password };
   },
 
   uploadGrFile: async (file) => {

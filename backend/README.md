@@ -152,6 +152,31 @@ explicitly out of scope — no OCR is attempted; the endpoint returns a 400
 if extraction comes back empty, and the frontend additionally flags a
 near-empty result as likely-scanned.
 
+## Password-protected exports
+
+`POST /api/export/docx` accepts an optional `"protect": true` in its
+JSON body; `POST /api/export/pdf/protect` takes an already-rendered
+PDF (the browser builds the PDF client-side from the officer's live
+Tiptap content — see `frontend/src/utils/pdfExport.js` — so this
+endpoint just locks the finished bytes) as multipart form data
+(`draft_id` + `file`). Both apply the same password scheme and return
+it in the `X-Doc-Password` response header so the frontend can show it
+to the officer who just downloaded their own file:
+
+```
+password = "<officer_login_id>-<gr_number>"
+```
+
+`gr_number` falls back to the draft's UUID (`generated_draft_id`) when
+no GR number has been issued yet (a provisional/unsubmitted draft).
+Encryption is done in `export_security.py` — `pikepdf` for PDF
+(AES-256, revision 6) and `msoffcrypto-tool`'s `OOXMLFile.encrypt`
+for DOCX (ECMA-376 Agile, the same scheme Word's own "Encrypt with
+Password" produces) — and is fully decoupled from drafting: it only
+ever touches already-generated file bytes, never prompts/retrieval/
+conflict-detection code. An unprotected export (`protect` omitted or
+`false`) behaves exactly as before.
+
 ## What's deliberately out of scope
 
 - `store.py` still backs chat sessions and the official-GR-URL cache

@@ -483,8 +483,14 @@ function buildGrDocumentHtml({ isMarathi, bodyHtml }) {
  *
  * @param {object} draft - { title, gr_number, draft_id, language }
  * @param {string} bodyHtml - editor.getHTML() — the user's current edits.
+ * @param {object} [opts]
+ * @param {boolean} [opts.asBlob=false] - when true, returns { filename, blob }
+ *   instead of triggering the browser download itself. Used when the PDF
+ *   still needs to go to the backend for password-protection before the
+ *   officer actually gets a file.
  */
-export async function generateGRDocumentPDF(draft, bodyHtml) {
+export async function generateGRDocumentPDF(draft, bodyHtml, opts = {}) {
+  const { asBlob = false } = opts;
   const isMarathi = (draft.language || "").toLowerCase().startsWith("mr") || (draft.language || "").toLowerCase() === "marathi";
 
   const html = buildGrDocumentHtml({ isMarathi, bodyHtml });
@@ -496,7 +502,7 @@ export async function generateGRDocumentPDF(draft, bodyHtml) {
   const safeTitle = (draft.title || "GR_Draft").replace(/[^\w\- ]+/g, "").slice(0, 60).trim() || "GR_Draft";
   const filename = `${safeTitle}_${draft.gr_number || draft.draft_id || "NIRN"}.pdf`;
 
-  await html2pdf()
+  const worker = html2pdf()
     .set({
       margin: [25.4, 31.75, 25.4, 25.4], // [top, left, bottom, right] mm — matches export_docx.py
       filename,
@@ -505,9 +511,14 @@ export async function generateGRDocumentPDF(draft, bodyHtml) {
       jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
       pagebreak: { mode: ["css", "legacy"] },
     })
-    .from(container)
-    .save();
+    .from(container);
 
+  if (asBlob) {
+    const blob = await worker.output("blob");
+    return { filename, blob };
+  }
+
+  await worker.save();
   return filename;
 }
 

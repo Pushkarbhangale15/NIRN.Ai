@@ -22,6 +22,7 @@ import html
 import io
 import logging
 import re
+import uuid
 from datetime import date as date_type
 from html.parser import HTMLParser
 from typing import List, Optional
@@ -31,7 +32,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 from docx.shared import Inches, Pt
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +41,7 @@ from db.base import get_session
 from db.models import Officer
 from db.repositories import drafts as drafts_repo
 from deps import get_current_officer
+from export_security import ExportProtectionError, build_doc_password, encrypt_docx_bytes, encrypt_pdf_bytes
 from schemas import ExportDocxRequest
 
 logger = logging.getLogger("nirn.export_docx")
@@ -441,12 +443,80 @@ async def export_docx(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Could not generate the document. Please try again.")
 
     date_str = row.created_at.strftime("%Y%m%d")
+    headers = {}
     filename = f"GR_{row.gr_number or row.generated_draft_id}_{date_str}.docx"
+
+    if payload.protect:
+        password = build_doc_password(officer.login_id, row.gr_number or str(row.generated_draft_id))
+        try:
+            docx_bytes = encrypt_docx_bytes(docx_bytes, password)
+        except ExportProtectionError:
+            logger.exception("DOCX password-protection failed for draft %s", payload.draft_id)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Could not password-protect the document. Please try again.",
+            )
+        filename = f"GR_{row.gr_number or row.generated_draft_id}_{date_str}_protected.docx"
+        headers["X-Doc-Password"] = password
+
+    headers["Content-Disposition"] = f'attachment; filename="{filename}"'
 
     return StreamingResponse(
         io.BytesIO(docx_bytes),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=headers,
+    )
+
+
+@router.post("/api/export/pdf/protect", tags=["export"])
+async def protect_pdf(
+    draft_id: uuid.UUID = Form(...),
+    file: UploadFile = File(...),
+    officer: Officer = Depends(get_current_officer),
+    session: AsyncSession = Depends(get_session),
+):
+    """
+    Password-protects a PDF the browser already rendered (the draft's
+    PDF export is built client-side from the officer's live-edited
+    Tiptap content — see frontend/src/utils/pdfExport.js — so there is
+    no server-side PDF to protect until the finished bytes are
+    uploaded here). Same ownership rule as /api/export/docx; the
+    uploaded bytes are only ever encrypted, never parsed or trusted as
+    draft content.
+    """
+    try:
+        row = await drafts_repo.get_draft_by_id(session, draft_id)
+    except SQLAlchemyError:
+        logger.exception("Database error loading draft for PDF protection")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service unavailable.")
+
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft not found.")
+    if officer.role.value not in ("admin", "reviewer") and row.drafted_by != officer.officer_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have access to this draft.")
+
+    pdf_bytes = await file.read()
+    password = build_doc_password(officer.login_id, row.gr_number or str(row.generated_draft_id))
+
+    try:
+        protected_bytes = encrypt_pdf_bytes(pdf_bytes, password)
+    except ExportProtectionError:
+        logger.exception("PDF password-protection failed for draft %s", draft_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not password-protect the PDF. Please try again.",
+        )
+
+    date_str = row.created_at.strftime("%Y%m%d")
+    filename = f"GR_{row.gr_number or row.generated_draft_id}_{date_str}_protected.pdf"
+
+    return StreamingResponse(
+        io.BytesIO(protected_bytes),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Doc-Password": password,
+        },
     )
 
 

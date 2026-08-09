@@ -319,6 +319,8 @@ export default function DraftViewer({
   // is in flight, to prevent double-clicks.
   const [exporting, setExporting] = useState(null); // null | 'pdf' | 'docx'
   const [exportError, setExportError] = useState('');
+  const [lockExport, setLockExport] = useState(false);
+  const [exportPassword, setExportPassword] = useState(null);
 
   // Track draft ID to prevent overwriting user edits on parent state updates
   const loadedDraftIdRef = useRef(null);
@@ -533,12 +535,25 @@ export default function DraftViewer({
   const handleExportPdf = async () => {
     if (!editor || exporting) return;
     setExportError('');
+    setExportPassword(null);
     setExporting('pdf');
     try {
-      await generateGRDocumentPDF(draft, editor.getHTML());
+      if (lockExport && draft?.draft_id) {
+        const { blob: rawBlob } = await generateGRDocumentPDF(draft, editor.getHTML(), { asBlob: true });
+        const { blob, filename, password } = await api.protectPdf(draft.draft_id, rawBlob);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.click();
+        URL.revokeObjectURL(url);
+        if (password) setExportPassword(password);
+      } else {
+        await generateGRDocumentPDF(draft, editor.getHTML());
+      }
     } catch (err) {
       console.error('PDF export error:', err);
-      setExportError(t('export_error'));
+      setExportError(err.message || t('export_error'));
     } finally {
       setExporting(null);
     }
@@ -547,15 +562,17 @@ export default function DraftViewer({
   const handleExportDocx = async () => {
     if (!draft?.draft_id || exporting) return;
     setExportError('');
+    setExportPassword(null);
     setExporting('docx');
     try {
-      const { blob, filename } = await api.exportDocx(draft.draft_id);
+      const { blob, filename, password } = await api.exportDocx(draft.draft_id, { protect: lockExport });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
+      if (lockExport && password) setExportPassword(password);
     } catch (err) {
       console.error('DOCX export error:', err);
       setExportError(err.message || t('export_error'));
@@ -720,6 +737,19 @@ export default function DraftViewer({
               {copied ? <><IconCheck /> {t('draft_copied')}</> : <><IconCopy /> {t('draft_copy')}</>}
             </button>
 
+            <label
+              className="export-lock-checkbox"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12.5px', color: '#4b5563', cursor: 'pointer', padding: '0 4px' }}
+              title={t('export_lock_checkbox')}
+            >
+              <input
+                type="checkbox"
+                checked={lockExport}
+                onChange={(e) => { setLockExport(e.target.checked); setExportPassword(null); }}
+              />
+              {t('export_lock_checkbox')}
+            </label>
+
             <button
               type="button"
               onClick={handleExportPdf}
@@ -740,6 +770,26 @@ export default function DraftViewer({
               {exporting === 'docx' ? <><span className="spinner-small" /> {t('export_exporting')}</> : <><IconDownload /> {t('export_download_docx')}</>}
             </button>
           </div>
+
+          {exportPassword && (
+            <div
+              style={{
+                width: '100%', marginTop: '8px', padding: '8px 12px',
+                background: '#eff6ff', border: '1px solid var(--blue)', borderRadius: '6px',
+                fontSize: '13px', color: '#1e3a8a', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px',
+              }}
+            >
+              <span>{t('export_password_banner_prefix')} <strong className="mono">{exportPassword}</strong></span>
+              <button
+                type="button"
+                onClick={() => setExportPassword(null)}
+                style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '14px', color: '#1e3a8a', fontWeight: 'bold' }}
+                aria-label="Dismiss"
+              >
+                ×
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
