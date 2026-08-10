@@ -218,6 +218,7 @@ class DraftGenerateResponse(BaseModel):
     gr_number: Optional[str] = None
     language: Optional[str] = None
     status: str = "draft"
+    brief: Optional[str] = None
 
 class ComparisonRequest(BaseModel):
     gr_id_1: str

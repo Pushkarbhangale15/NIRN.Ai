@@ -3,10 +3,57 @@
  * for Tiptap rich text editor while preserving official government document layout.
  */
 
-export function convertGRToHTML(plainText, language = 'marathi') {
+/**
+ * buildHeadingBlockHtml — right-aligned block placed ABOVE the letterhead
+ * (महाराष्ट्र शासन). Three ways to fill this slot — pick ONE by
+ * commenting out the other two option blocks below. All three are left
+ * in place so they can be compared directly against a reference GR
+ * before settling on one. Mirrors backend/export_docx.py's
+ * _add_heading_block() so the on-screen/PDF view and the DOCX export
+ * agree on which option is active.
+ */
+// Caps the block to <50% of the editor's horizontal width: max-width
+// plus margin-left: auto pushes a block-level element to the right edge
+// while keeping it narrower than the full container; text-align: right
+// then right-aligns the text (or wraps it) within that narrowed box.
+const HEADING_BLOCK_WIDTH_STYLE = 'max-width: 45%; margin-left: auto; text-align: right;';
+
+function buildHeadingBlockHtml({ title, brief } = {}) {
+  // --- OPTION A: title (LLM-labelled subject line) ----------------------
+  // Currently just `f"Draft GR: {prompt[:50]}"` server-side (see
+  // routes.py's copilot_draft), NOT a crafted formal heading yet — so
+  // this will look like a truncated sentence, not the polished subject
+  // line seen in a real GR, until that's addressed separately.
+  if (title) {
+    return `<p style="${HEADING_BLOCK_WIDTH_STYLE}"><strong>${escapeHtml(title)}</strong></p>`;
+  }
+
+  // --- OPTION B: brief (officer's raw free-text request) ----------------
+  // Uncomment to use instead of OPTION A. This is the full informal
+  // input text, not a formal heading — expect a paragraph, not a
+  // one-line subject.
+  // if (brief) {
+  //   return `<p style="${HEADING_BLOCK_WIDTH_STYLE}">${escapeHtml(brief)}</p>`;
+  // }
+
+  // --- OPTION C: both, title as heading + brief as muted subtext --------
+  // Uncomment both this and comment out A/B above to compare together.
+  // if (title || brief) {
+  //   return [
+  //     title ? `<p style="${HEADING_BLOCK_WIDTH_STYLE}"><strong>${escapeHtml(title)}</strong></p>` : '',
+  //     brief ? `<p style="${HEADING_BLOCK_WIDTH_STYLE} font-size: 0.85em; color: #6b7280;">${escapeHtml(brief)}</p>` : '',
+  //   ].join('');
+  // }
+
+  return '';
+}
+
+export function convertGRToHTML(plainText, language = 'marathi', meta = {}) {
   if (!plainText || typeof plainText !== 'string') {
     return '<p></p>';
   }
+
+  const headingBlockHtml = buildHeadingBlockHtml(meta);
 
   let cleanText = plainText;
   const trimmed = plainText.trim();
@@ -14,7 +61,7 @@ export function convertGRToHTML(plainText, language = 'marathi') {
   if (trimmed.startsWith('<p') || trimmed.startsWith('<div') || trimmed.startsWith('<h') || trimmed.startsWith('<table')) {
     // If it has styling, alignment or structural elements like tables, preserve it
     if (trimmed.includes('text-align:') || trimmed.includes('align=') || trimmed.includes('<table') || trimmed.includes('class=')) {
-      return plainText;
+      return headingBlockHtml + plainText;
     }
     // Otherwise, it is just basic unaligned HTML. Convert paragraph tags to newlines and strip HTML tags to recover raw text
     cleanText = plainText
@@ -103,7 +150,7 @@ export function convertGRToHTML(plainText, language = 'marathi') {
 
   flushBodyBuffer();
 
-  return htmlParts.join('');
+  return headingBlockHtml + htmlParts.join('');
 }
 
 function escapeHtml(text) {

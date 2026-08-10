@@ -276,6 +276,55 @@ def _add_centered_run(paragraph, text_, *, size_pt=12, bold=False):
     return run
 
 
+def _add_heading_block(document: Document, *, title: str, brief: Optional[str], is_marathi: bool) -> None:
+    """Right-aligned block placed ABOVE the letterhead (महाराष्ट्र शासन).
+
+    Three ways to fill this slot — pick ONE by commenting out the other
+    two option blocks below. All three are left in place so they can be
+    compared directly against a reference GR before settling on one.
+
+    Width: a left_indent capping the block to <50% of the text column
+    (6.02in text width at this section's margins — see generate_gr_docx),
+    so a long `brief` paragraph can't sprawl across the full page above
+    the letterhead. Text still right-aligns within that narrowed column.
+    """
+    heading_indent = Inches(3.35)  # ~56% of 6.02in text width -> block is <50% wide
+
+    # --- OPTION A: title (LLM-labelled subject line) --------------------
+    # Currently just `f"Draft GR: {prompt[:50]}"` server-side (see
+    # routes.py's copilot_draft), NOT a crafted formal heading yet — so
+    # this will look like a truncated sentence, not the polished subject
+    # line seen in a real GR, until that's addressed separately.
+    if title:
+        p = document.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        p.paragraph_format.left_indent = heading_indent
+        _add_centered_run(p, title, size_pt=13, bold=True)
+
+    # --- OPTION B: brief (officer's raw free-text request) --------------
+    # Uncomment to use instead of (or in addition to) OPTION A. This is
+    # the full informal input text, not a formal heading — expect a
+    # paragraph, not a one-line subject.
+    # if brief:
+    #     p = document.add_paragraph()
+    #     p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    #     p.paragraph_format.left_indent = heading_indent
+    #     _add_centered_run(p, brief, size_pt=11, bold=False)
+
+    # --- OPTION C: both, title as heading + brief as muted subtext ------
+    # Uncomment both this and comment out A/B above to compare together.
+    # if title:
+    #     p = document.add_paragraph()
+    #     p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    #     p.paragraph_format.left_indent = heading_indent
+    #     _add_centered_run(p, title, size_pt=13, bold=True)
+    # if brief:
+    #     p2 = document.add_paragraph()
+    #     p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    #     p2.paragraph_format.left_indent = heading_indent
+    #     _add_centered_run(p2, brief, size_pt=10, bold=False)
+
+
 def _add_header_block(document: Document, *, department: str, gr_number: Optional[str], issue_date: str, is_marathi: bool) -> None:
     p1 = document.add_paragraph()
     p1.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -419,6 +468,7 @@ def generate_gr_docx(
     officer_name: str,
     officer_designation: Optional[str],
     is_marathi: bool,
+    brief: Optional[str] = None,
 ) -> bytes:
     document = Document()
 
@@ -431,6 +481,8 @@ def generate_gr_docx(
     section.right_margin = Inches(1)
 
     _configure_fallback_style(document)
+
+    _add_heading_block(document, title=title, brief=brief, is_marathi=is_marathi)
 
     _add_header_block(
         document,
@@ -491,6 +543,7 @@ async def export_docx(
             officer_name=row.officer.name if row.officer else officer.name,
             officer_designation=(row.officer.designation if row.officer else officer.designation),
             is_marathi=is_marathi,
+            brief=row.brief,
         )
     except Exception:
         logger.exception("DOCX generation failed for draft %s", payload.draft_id)

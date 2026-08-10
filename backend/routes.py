@@ -1236,6 +1236,7 @@ async def copilot_draft(
         gr_number=draft.gr_number,
         language=draft.language.value if hasattr(draft.language, "value") else draft.language,
         status=draft.status.value if hasattr(draft.status, "value") else draft.status,
+        brief=draft.brief,
     )
 
 

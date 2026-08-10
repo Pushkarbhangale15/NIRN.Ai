@@ -163,7 +163,7 @@ function ReviewingOfficerView() {
     try {
       const detail = await api.getDraftDetail(draftId);
       setOpenDraft(detail);
-      const formattedHtml = convertGRToHTML(detail.content, detail.language);
+      const formattedHtml = convertGRToHTML(detail.content, detail.language, { title: detail.title, brief: detail.brief });
       originalHtmlRef.current = formattedHtml;
       setIsDirty(false);
       setLastSavedAt(null);

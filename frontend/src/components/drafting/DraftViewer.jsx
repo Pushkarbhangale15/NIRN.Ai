@@ -385,7 +385,7 @@ export default function DraftViewer({
     const currentDraftKey = `${draft.draft_id || draft.title || draft.body_text.slice(0, 30)}:${draft._rev || 0}`;
     if (loadedDraftIdRef.current !== currentDraftKey) {
       loadedDraftIdRef.current = currentDraftKey;
-      const formattedHtml = convertGRToHTML(draft.body_text, draft.language);
+      const formattedHtml = convertGRToHTML(draft.body_text, draft.language, { title: draft.title, brief: draft.brief });
       editor.commands.setContent(formattedHtml);
       savedHtmlRef.current = formattedHtml;
       setIsDirty(false);
