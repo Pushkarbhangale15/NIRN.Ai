@@ -48,27 +48,65 @@ const buildBriefBlockHtml = (briefText) => {
   // becoming its own line. \s+ splitting is script-agnostic: Marathi
   // (Devanagari) word boundaries are plain whitespace exactly like
   // English, so this needs no script-specific handling.
-  const wordChunkedLines = briefText.split('\n').flatMap((line) => {
+  const wordGroups = briefText.split('\n').flatMap((line) => {
     const words = line.trim().split(/\s+/).filter(Boolean);
     const chunks = [];
     for (let i = 0; i < words.length; i += BRIEF_WORDS_PER_LINE) {
-      chunks.push(words.slice(i, i + BRIEF_WORDS_PER_LINE).join(' '));
+      chunks.push(words.slice(i, i + BRIEF_WORDS_PER_LINE));
     }
     return chunks;
   });
-  const lines = wordChunkedLines.map(escapeHtml);
-  // No max-width/margin-left needed anymore: with line breaks now fixed
-  // by word count, a box-width constraint would risk forcing a SECOND,
-  // browser-driven wrap inside a line that's supposed to be exactly 4
-  // words (undermining the fixed-count rule) whenever those 4 words
-  // happen not to fit the constrained box. Left at the paragraph's
-  // natural full-width box instead -- invisible either way, since a <p>
-  // has no visible border/background -- and text-align: right still
-  // pushes each (short, ≤4-word) line flush to the right edge exactly as
-  // before. overflow-wrap: break-word is the correct tool for the
-  // "one unusually long word" edge case (not max-width, which alone
-  // wouldn't prevent an unbreakable run of characters from overflowing).
-  return `<p style="text-align: right; overflow-wrap: break-word;"><strong>${lines.join('<br>')}</strong></p>`;
+
+  // Justification approximation: this editor (TipTap/ProseMirror) only
+  // preserves a paragraph's `text-align` style -- confirmed by reading
+  // the installed @tiptap/extension-paragraph and @tiptap/extension-
+  // text-align source directly, not assumed. Any other inline style
+  // (word-spacing, a flexbox wrapper div, etc.) gets silently stripped
+  // on editor.commands.setContent() because nothing in this editor's
+  // schema declares an attribute for it. True pixel-width justification
+  // would need a new custom extension PLUS live DOM measurement (real
+  // glyph widths aren't knowable ahead of render) -- out of scope here;
+  // see findings/brief_topright_justify_fix.md. This is therefore a
+  // character-count approximation, not pixel-perfect: every FULL
+  // (BRIEF_WORDS_PER_LINE-word) group gets extra non-breaking spaces
+  // inserted between its words so its character count matches the
+  // longest full group in the block, which is a reasonable but
+  // imperfect proxy for equal rendered width in a proportional font --
+  // most exact for scripts with fairly uniform glyph widths, least
+  // exact for scripts like Devanagari where per-character width varies
+  // more (see the findings file for what was actually verified here).
+  // The trailing partial group (fewer than BRIEF_WORDS_PER_LINE words,
+  // when the brief's word count doesn't divide evenly) is left
+  // unpadded, matching standard justification's "last line" exception.
+  const fullGroupLengths = wordGroups
+    .filter((words) => words.length === BRIEF_WORDS_PER_LINE)
+    .map((words) => words.join(' ').length);
+  const targetLength = fullGroupLengths.length ? Math.max(...fullGroupLengths) : 0;
+
+  const lines = wordGroups.map((words) => {
+    const escapedWords = words.map(escapeHtml);
+    if (words.length !== BRIEF_WORDS_PER_LINE || escapedWords.length < 2) {
+      return escapedWords.join(' ');
+    }
+    const deficit = targetLength - words.join(' ').length;
+    if (deficit <= 0) return escapedWords.join(' ');
+    const gaps = escapedWords.length - 1;
+    const base = Math.floor(deficit / gaps);
+    const remainder = deficit % gaps;
+    let out = escapedWords[0];
+    for (let i = 1; i < escapedWords.length; i++) {
+      const extraSpaces = base + (i - 1 < remainder ? 1 : 0);
+      out += ' ' + '&nbsp;'.repeat(extraSpaces) + escapedWords[i];
+    }
+    return out;
+  });
+
+  // No max-width/margin-left: a box-width constraint would risk forcing
+  // a second, browser-driven wrap inside a line meant to hold exactly
+  // BRIEF_WORDS_PER_LINE words. text-align: right still pushes each
+  // line flush to the right edge, matching the block's existing
+  // right-side position on the page.
+  return `<p style="text-align: right;"><strong>${lines.join('<br>')}</strong></p>`;
 };
 
 const IconSave = () => (
