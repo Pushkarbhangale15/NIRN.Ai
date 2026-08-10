@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { useLanguage } from '../../LanguageContext.jsx';
 import { api } from '../../api.js';
 import { generateReferencesReportPDF } from '../../utils/pdfExport.js';
+import { usePasswordLockDownload } from '../../hooks/usePasswordLockDownload.js';
+import PasswordLockModal from '../common/PasswordLockModal.jsx';
 
 const IconLink = () => (
   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
@@ -76,6 +78,7 @@ export default function ReferencesCard({ references = [], loading, hasGenerated,
   };
 
   const [generatingReport, setGeneratingReport] = useState(false);
+  const { requestDownload, modalState } = usePasswordLockDownload();
 
   if (!hasGenerated) {
     return (
@@ -127,7 +130,7 @@ export default function ReferencesCard({ references = [], loading, hasGenerated,
     if (generatingReport) return;
     setGeneratingReport(true);
     try {
-      await generateReferencesReportPDF(displayRefs, metadata);
+      requestDownload('References Report (PDF)', () => generateReferencesReportPDF(displayRefs, metadata));
     } catch (err) {
       console.error('References report PDF generation failed:', err);
     } finally {
@@ -329,6 +332,8 @@ export default function ReferencesCard({ references = [], loading, hasGenerated,
           </div>
         </>
       )}
+
+      <PasswordLockModal {...modalState} />
     </div>
   );
 }

@@ -369,6 +369,9 @@ function buildFullReportHtml(draftText, conflicts, metadata, now) {
   `;
 }
 
+// Returns { blob, filename } instead of triggering the browser download
+// itself — every caller now routes the blob through the password-lock
+// flow (see utils/passwordProtect.js) before anything reaches disk.
 async function renderHtmlToPdf(html, filename, repeatingFooter) {
   // Deliberately left detached from document.body. html2pdf.js clones
   // whatever node is passed to .from() into its own hidden capture
@@ -407,7 +410,8 @@ async function renderHtmlToPdf(html, filename, repeatingFooter) {
     });
   }
 
-  await chain.save();
+  const blob = await chain.output("blob");
+  return { blob, filename };
 }
 
 /**
@@ -425,6 +429,7 @@ async function renderHtmlToPdf(html, filename, repeatingFooter) {
  * @param {object[]} [metadata.templateIssues] - MOP issues (full report only).
  * @param {object[]} [metadata.references] - reference hits (full report only).
  * @param {object} [metadata.summary] - AnalysisSummary (full report only).
+ * @returns {Promise<{blob: Blob, filename: string}>}
  */
 export async function generateConflictPDF(draftText, conflicts, metadata = {}) {
   const now = new Date();
@@ -438,8 +443,7 @@ export async function generateConflictPDF(draftText, conflicts, metadata = {}) {
     ? `NIRN-Full-Conflict-Report-${filenameTimestamp(now)}.pdf`
     : `NIRN-Conflict-${(Array.isArray(conflicts) ? conflicts[0] : conflicts)?.existing_gr_id || "GR"}-${filenameTimestamp(now)}.pdf`;
 
-  await renderHtmlToPdf(html, filename, isFull ? "NIRN.Ai | Confidential Draft Analysis" : null);
-  return filename;
+  return renderHtmlToPdf(html, filename, isFull ? "NIRN.Ai | Confidential Draft Analysis" : null);
 }
 
 // =====================================================================
@@ -512,17 +516,8 @@ function buildReferencesReportHtml(references, metadata, now) {
 }
 
 /**
- * Generates and downloads a standalone References Used Report PDF —
- * every GR currently shown on Card 3, regardless of which one (if any)
- * is expanded.
- *
- * NOT PASSWORD-PROTECTED — flagged deliberately, not a silent choice.
- * Generated exactly the same way (same html2pdf.js call, same lack of
- * any encryption step) as the existing GR draft and Conflict Report
- * PDF exports above, both of which are themselves unencrypted today:
- * no password/encryption logic exists anywhere in this codebase for
- * any generated PDF. This keeps the new report consistent with actual
- * current behavior rather than inventing a new encryption formula.
+ * Builds a standalone References Used Report PDF — every GR currently
+ * shown on Card 3, regardless of which one (if any) is expanded.
  *
  * @param {object[]} references - the exact list currently rendered on
  *   Card 3 (CorpusHit-shaped: gr_id, department, issued_on, title,
@@ -533,13 +528,13 @@ function buildReferencesReportHtml(references, metadata, now) {
  * @param {string} [metadata.department] - issuing department.
  * @param {string} [metadata.language] - "English" | "Marathi".
  * @param {string} [metadata.grId] - draft/GR id.
+ * @returns {Promise<{blob: Blob, filename: string}>}
  */
 export async function generateReferencesReportPDF(references, metadata = {}) {
   const now = new Date();
   const html = buildReferencesReportHtml(references, metadata, now);
   const filename = `NIRN-References-Report-${filenameTimestamp(now)}.pdf`;
-  await renderHtmlToPdf(html, filename, "NIRN.Ai | References Used Report");
-  return filename;
+  return renderHtmlToPdf(html, filename, "NIRN.Ai | References Used Report");
 }
 
 // =====================================================================
@@ -602,6 +597,7 @@ function buildGrDocumentHtml({ isMarathi, bodyHtml }) {
  *
  * @param {object} draft - { title, gr_number, draft_id, language }
  * @param {string} bodyHtml - editor.getHTML() — the user's current edits.
+ * @returns {Promise<{blob: Blob, filename: string}>}
  */
 export async function generateGRDocumentPDF(draft, bodyHtml) {
   const isMarathi = (draft.language || "").toLowerCase().startsWith("mr") || (draft.language || "").toLowerCase() === "marathi";
@@ -615,7 +611,7 @@ export async function generateGRDocumentPDF(draft, bodyHtml) {
   const safeTitle = (draft.title || "GR_Draft").replace(/[^\w\- ]+/g, "").slice(0, 60).trim() || "GR_Draft";
   const filename = `${safeTitle}_${draft.gr_number || draft.draft_id || "NIRN"}.pdf`;
 
-  await html2pdf()
+  const blob = await html2pdf()
     .set({
       margin: [25.4, 31.75, 25.4, 25.4], // [top, left, bottom, right] mm — matches export_docx.py
       filename,
@@ -625,9 +621,9 @@ export async function generateGRDocumentPDF(draft, bodyHtml) {
       pagebreak: { mode: ["css", "legacy"] },
     })
     .from(container)
-    .save();
+    .output("blob");
 
-  return filename;
+  return { blob, filename };
 }
 
 export default generateConflictPDF;

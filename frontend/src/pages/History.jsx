@@ -7,6 +7,8 @@ import { useDraft } from "../DraftContext.jsx";
 import { generateGRDocumentPDF } from "../utils/pdfExport.js";
 import { DRAFT_STATUSES, statusBadgeClass, statusLabel } from "../constants/workflowStatus.js";
 import HashBadge from "../components/HashBadge.jsx";
+import { usePasswordLockDownload } from "../hooks/usePasswordLockDownload.js";
+import PasswordLockModal from "../components/common/PasswordLockModal.jsx";
 
 // Same department list used by DraftInputCard.jsx (not exported there, so
 // mirrored locally to avoid touching a file another agent may be editing).
@@ -347,6 +349,7 @@ export default function History() {
   const [versionsLoadingId, setVersionsLoadingId] = useState(null);
 
   const [exportingKey, setExportingKey] = useState(null); // `${draftId}:pdf` | `${draftId}:docx`
+  const { requestDownload, modalState } = usePasswordLockDownload();
   const [archivingId, setArchivingId] = useState(null);
   const [actionError, setActionError] = useState("");
 
@@ -500,16 +503,18 @@ export default function History() {
     setActionError("");
     setExportingKey(key);
     try {
-      const detail = await api.getDraftDetail(draftId);
-      await generateGRDocumentPDF(
-        {
-          title: detail.title,
-          gr_number: detail.gr_number,
-          language: detail.language,
-          draft_id: detail.generated_draft_id,
-        },
-        detail.content
-      );
+      requestDownload("GR Draft (PDF)", async () => {
+        const detail = await api.getDraftDetail(draftId);
+        return generateGRDocumentPDF(
+          {
+            title: detail.title,
+            gr_number: detail.gr_number,
+            language: detail.language,
+            draft_id: detail.generated_draft_id,
+          },
+          detail.content
+        );
+      });
     } catch (err) {
       setActionError(err.message || "PDF export failed.");
     } finally {
@@ -522,13 +527,7 @@ export default function History() {
     setActionError("");
     setExportingKey(key);
     try {
-      const { blob, filename } = await api.exportDocx(draftId);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
+      requestDownload("GR Draft (DOCX)", () => api.exportDocx(draftId));
     } catch (err) {
       setActionError(err.message || "DOCX export failed.");
     } finally {
@@ -858,6 +857,8 @@ export default function History() {
           </div>
         </>
       )}
+
+      <PasswordLockModal {...modalState} />
     </main>
   );
 }
