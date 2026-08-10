@@ -1172,6 +1172,8 @@ async def copilot_draft(
         f"- Issuing Department: {dept_display}\n"
         f"- Language: {payload.language}\n"
         f"- Generation Date: {date_str}\n"
+        f"- Signing Officer Name: {officer.name}\n"
+        f"- Signing Officer Designation: {officer.designation or 'Under Secretary to Government'}\n"
         f"- Official Standard Phrases:\n{phrase_guidelines}\n\n"
         f"- Retrieved Context:\n{examples_str}"
     )

@@ -95,7 +95,7 @@ export function convertGRToHTML(plainText, language = 'marathi') {
   return htmlParts.join('');
 }
 
-function escapeHtml(text) {
+export function escapeHtml(text) {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')

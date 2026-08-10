@@ -158,6 +158,15 @@ COPILOT_DRAFT = (
     "'Generation Date'. Copy it verbatim into the header — never write the literal "
     "words 'Month' or 'Year', never invent a different date, and never leave the "
     "'[DD Month, YYYY]' placeholder unfilled.\n"
+    "• CRITICAL: The 'Signing Officer Name' and 'Signing Officer Designation' values "
+    "are supplied in the input. Use them EXACTLY, verbatim, as the signatory name and "
+    "designation in the closing signature block, replacing the "
+    "'[अधिकाऱ्याचे नाव]'/'[Officer Name]' placeholder and the "
+    "'शासनाचे अवर सचिव'/'Under Secretary to Government' designation line with these "
+    "exact given values. NEVER invent a different name or designation, NEVER mix "
+    "scripts within the name, and NEVER write a description of what should go there "
+    "(e.g. never write something like '...चे नाव' / '...'s name') — output the given "
+    "name and designation directly, nothing else.\n"
     "• CRITICAL: Generate text ONLY using English (Latin script) or Marathi (Devanagari script). Absolutely NEVER output Chinese, Japanese, Korean, Cyrillic, or any foreign scripts.\n\n"
 
 

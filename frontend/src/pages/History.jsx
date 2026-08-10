@@ -477,6 +477,11 @@ export default function History() {
         references: detail.references || [],
         status: detail.status,
         returned_reason: detail.returned_reason,
+        // Already persisted (generated_drafts.brief), already returned by
+        // GET /api/drafts/{id} -- just wasn't being carried through into
+        // draftResult before. null for OCR-uploaded drafts (no officer
+        // prompt exists for those), which is correct, not a bug.
+        brief: detail.brief,
       };
       setDraftResult(fullDraftObj);
       setAnalysisReport({

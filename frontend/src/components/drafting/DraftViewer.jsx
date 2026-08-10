@@ -10,7 +10,7 @@ import Highlight from '@tiptap/extension-highlight';
 
 import { useLanguage } from '../../LanguageContext.jsx';
 import { api } from '../../api.js';
-import { convertGRToHTML } from '../../utils/grFormat.js';
+import { convertGRToHTML, escapeHtml } from '../../utils/grFormat.js';
 import { FontSize } from '../../utils/fontSizeExtension.js';
 import { generateGRDocumentPDF } from '../../utils/pdfExport.js';
 import { findClauseRange } from '../../utils/findClauseInDoc.js';
@@ -30,6 +30,45 @@ const formatDepartmentName = (value) => {
     .split(' ')
     .map((word) => (word ? word[0].toUpperCase() + word.slice(1).toLowerCase() : word))
     .join(' ');
+};
+
+// The officer's original drafting brief, shown as an unlabeled, bold,
+// right-aligned block above the masthead -- matching the title-line
+// pattern real GRs carry (see findings/brief_topright_display_implementation.md).
+// Verbatim: no truncation/reformatting, only HTML-escaping and preserving
+// the officer's own line breaks via <br>.
+const BRIEF_WORDS_PER_LINE = 4;
+
+const buildBriefBlockHtml = (briefText) => {
+  if (!briefText || !briefText.trim()) return '';
+  // Fixed word-count wrapping (4 words/line) instead of width-based
+  // wrapping -- each of the officer's own original lines (if the brief
+  // has embedded newlines) is independently regrouped into chunks of at
+  // most BRIEF_WORDS_PER_LINE whitespace-separated words, each chunk
+  // becoming its own line. \s+ splitting is script-agnostic: Marathi
+  // (Devanagari) word boundaries are plain whitespace exactly like
+  // English, so this needs no script-specific handling.
+  const wordChunkedLines = briefText.split('\n').flatMap((line) => {
+    const words = line.trim().split(/\s+/).filter(Boolean);
+    const chunks = [];
+    for (let i = 0; i < words.length; i += BRIEF_WORDS_PER_LINE) {
+      chunks.push(words.slice(i, i + BRIEF_WORDS_PER_LINE).join(' '));
+    }
+    return chunks;
+  });
+  const lines = wordChunkedLines.map(escapeHtml);
+  // No max-width/margin-left needed anymore: with line breaks now fixed
+  // by word count, a box-width constraint would risk forcing a SECOND,
+  // browser-driven wrap inside a line that's supposed to be exactly 4
+  // words (undermining the fixed-count rule) whenever those 4 words
+  // happen not to fit the constrained box. Left at the paragraph's
+  // natural full-width box instead -- invisible either way, since a <p>
+  // has no visible border/background -- and text-align: right still
+  // pushes each (short, ≤4-word) line flush to the right edge exactly as
+  // before. overflow-wrap: break-word is the correct tool for the
+  // "one unusually long word" edge case (not max-width, which alone
+  // wouldn't prevent an unbreakable run of characters from overflowing).
+  return `<p style="text-align: right; overflow-wrap: break-word;"><strong>${lines.join('<br>')}</strong></p>`;
 };
 
 const IconSave = () => (
@@ -375,7 +414,7 @@ export default function DraftViewer({
     const currentDraftKey = `${draft.draft_id || draft.title || draft.body_text.slice(0, 30)}:${draft._rev || 0}`;
     if (loadedDraftIdRef.current !== currentDraftKey) {
       loadedDraftIdRef.current = currentDraftKey;
-      const formattedHtml = convertGRToHTML(draft.body_text, draft.language);
+      const formattedHtml = buildBriefBlockHtml(draft.brief) + convertGRToHTML(draft.body_text, draft.language);
       editor.commands.setContent(formattedHtml);
       savedHtmlRef.current = formattedHtml;
       setIsDirty(false);
