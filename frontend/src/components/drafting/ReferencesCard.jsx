@@ -1,17 +1,31 @@
 import React, { useState } from 'react';
 import { useLanguage } from '../../LanguageContext.jsx';
+import { generateReferencesReportPDF } from '../../utils/pdfExport.js';
 
 const IconLink = () => (
   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
     <path d="M3.9 12a5 5 0 0 1 5-5H13v2H8.9a3 3 0 0 0 0 6H13v2H8.9a5 5 0 0 1-5-5Zm7.1 1h2v-2h-2v-2H8.9a5 5 0 0 0 0 10H11v-2h-2.1a3 3 0 0 1 0-6H11Zm4.1-6H15v2h4.1a3 3 0 0 1 0 6H15v2h4.1a5 5 0 0 0 0-10Z" />
   </svg>
 );
+const IconDownload = () => (
+  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 24 24">
+    <path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
+  </svg>
+);
 
-export default function ReferencesCard({ references = [], loading, hasGenerated }) {
+function formatIssuedOn(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+export default function ReferencesCard({ references = [], loading, hasGenerated, metadata = {} }) {
   const { t, siteLanguage } = useLanguage();
   const isMr = siteLanguage === 'mr';
   const [isOpen, setIsOpen] = useState(true);
   const [expandedIndex, setExpandedIndex] = useState(0);
+  const [generatingReport, setGeneratingReport] = useState(false);
 
   if (!hasGenerated) {
     return (
@@ -35,27 +49,19 @@ export default function ReferencesCard({ references = [], loading, hasGenerated 
     );
   }
 
-  // Demonstration references if live backend returned empty list
-  const displayRefs = references.length > 0 ? references : [
-    {
-      gr_id: "202305151230456101",
-      department: "Higher & Technical Education",
-      issued_on: "15 May 2023",
-      score: 0.92,
-      title: "Guidelines for State University Research & Development Grant Allocation",
-      snippet: "Clause 4.2: Equipment procurement grants for university laboratories shall be sanctioned directly by the directorate...",
-      reason: "Provided template structure for research lab grant sanctioning clause."
-    },
-    {
-      gr_id: "202211041015332098",
-      department: "Finance Department",
-      issued_on: "04 Nov 2022",
-      score: 0.86,
-      title: "Standard Financial Powers & Delegation Rules for Academic Bodies",
-      snippet: "Section 12: Expenditure exceeding ₹10,000 requires prior administrative approval from finance officer...",
-      reason: "Referenced for financial delegation compliance."
+  const displayRefs = Array.isArray(references) ? references : [];
+
+  const handleDownloadReport = async () => {
+    if (generatingReport) return;
+    setGeneratingReport(true);
+    try {
+      await generateReferencesReportPDF(displayRefs, metadata);
+    } catch (err) {
+      console.error('References report PDF generation failed:', err);
+    } finally {
+      setGeneratingReport(false);
     }
-  ];
+  };
 
   return (
     <div style={{
@@ -105,75 +111,120 @@ export default function ReferencesCard({ references = [], loading, hasGenerated 
             <div style={{ textAlign: 'center', padding: '20px' }}>
               <span className="spinner" /> <span style={{ fontSize: '14px' }}>Resolving GR citations...</span>
             </div>
+          ) : displayRefs.length === 0 ? (
+            <div style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '12px',
+              padding: '16px',
+              borderRadius: '8px',
+              background: '#f9fafb',
+              border: '2px solid #e5e7eb',
+              color: '#4b5563'
+            }}>
+              <div>
+                <div style={{ fontWeight: 'bold', fontSize: '15px', marginBottom: '4px' }}>
+                  {t('draft_no_references_found')}
+                </div>
+                <div style={{ fontSize: '13.5px', lineHeight: '1.4' }}>
+                  {t('draft_no_references_found_desc')}
+                </div>
+              </div>
+            </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {displayRefs.map((ref, idx) => {
-                const isExpanded = expandedIndex === idx;
-                const scorePercent = ((ref.score || 0.88) * 100).toFixed(0);
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <button
+                type="button"
+                onClick={handleDownloadReport}
+                disabled={generatingReport}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  padding: '14px 18px',
+                  minHeight: '48px',
+                  fontSize: isMr ? '16px' : '15px',
+                  fontWeight: 'bold',
+                  background: 'var(--blue)',
+                  color: '#fff',
+                  border: '2px solid var(--ink)',
+                  borderRadius: '8px',
+                  boxShadow: '0 3px 0 var(--ink)',
+                  cursor: generatingReport ? 'wait' : 'pointer',
+                  opacity: generatingReport ? 0.85 : 1
+                }}
+              >
+                <IconDownload />
+                {generatingReport ? t('draft_generating_pdf') : t('draft_download_references_report')}
+              </button>
 
-                return (
-                  <div
-                    key={idx}
-                    style={{
-                      border: '1px solid var(--ink)',
-                      borderRadius: '8px',
-                      background: '#fff',
-                      overflow: 'hidden',
-                      boxShadow: '0 2px 0 var(--ink)'
-                    }}
-                  >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {displayRefs.map((ref, idx) => {
+                  const isExpanded = expandedIndex === idx;
+                  const scorePercent = ((ref.score || 0) * 100).toFixed(0);
+
+                  return (
                     <div
-                      onClick={() => setExpandedIndex(isExpanded ? null : idx)}
+                      key={idx}
                       style={{
-                        padding: '12px 14px',
-                        background: isExpanded ? '#f3f4f6' : '#fff',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        cursor: 'pointer'
+                        border: '1px solid var(--ink)',
+                        borderRadius: '8px',
+                        background: '#fff',
+                        overflow: 'hidden',
+                        boxShadow: '0 2px 0 var(--ink)'
                       }}
                     >
-                      <div>
-                        <div style={{ fontSize: '15px', fontWeight: 'bold' }}>
-                          GR <span className="mono">{ref.gr_id}</span>
-                        </div>
-                        <div style={{ fontSize: '13.5px', color: '#6b7280' }}>
-                          {ref.department} {ref.issued_on ? `· ${ref.issued_on}` : ''}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{
-                          fontSize: '13px',
-                          fontWeight: 'bold',
-                          color: 'var(--blue)',
-                          background: '#dbeafe',
-                          padding: '3px 8px',
-                          borderRadius: '4px'
-                        }}>
-                          {scorePercent}% Similarity
-                        </span>
-                        <span style={{ fontSize: '14px', fontWeight: 'bold' }}>{isExpanded ? '−' : '+'}</span>
-                      </div>
-                    </div>
-
-                    {isExpanded && (
-                      <div style={{ padding: '16px', borderTop: '1px solid #e5e7eb', background: '#fafafa', fontSize: '15px', lineHeight: '1.5' }}>
-                        {ref.title && (
-                          <div style={{ fontWeight: 'bold', marginBottom: '6px', color: 'var(--ink)' }}>
-                            {ref.title}
+                      <div
+                        onClick={() => setExpandedIndex(isExpanded ? null : idx)}
+                        style={{
+                          padding: '12px 14px',
+                          background: isExpanded ? '#f3f4f6' : '#fff',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: '15px', fontWeight: 'bold' }}>
+                            GR <span className="mono">{ref.gr_id}</span>
                           </div>
-                        )}
-                        <div style={{ marginBottom: '8px', color: '#374151' }}>
-                          <strong>Relevant Clause:</strong> "{ref.snippet || ref.text_snippet || 'Clause details retrieved from corpus.'}"
+                          <div style={{ fontSize: '13.5px', color: '#6b7280' }}>
+                            {(ref.department || '').replace(/_/g, ' ')} {ref.issued_on ? `· ${formatIssuedOn(ref.issued_on)}` : ''}
+                          </div>
                         </div>
-                        <div style={{ fontSize: '14px', color: '#1f2937', background: '#f3f4f6', padding: '8px 10px', borderRadius: '4px' }}>
-                          <strong>Reason Referenced:</strong> {ref.reason || 'Utilized for standard preamble and statutory authority alignment.'}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <span style={{
+                            fontSize: '13px',
+                            fontWeight: 'bold',
+                            color: 'var(--blue)',
+                            background: '#dbeafe',
+                            padding: '3px 8px',
+                            borderRadius: '4px'
+                          }}>
+                            {scorePercent}% Similarity
+                          </span>
+                          <span style={{ fontSize: '14px', fontWeight: 'bold' }}>{isExpanded ? '−' : '+'}</span>
                         </div>
                       </div>
-                    )}
-                  </div>
-                );
-              })}
+
+                      {isExpanded && (
+                        <div style={{ padding: '16px', borderTop: '1px solid #e5e7eb', background: '#fafafa', fontSize: '15px', lineHeight: '1.5' }}>
+                          {ref.title && (
+                            <div style={{ fontWeight: 'bold', marginBottom: '6px', color: 'var(--ink)' }}>
+                              {ref.title}
+                            </div>
+                          )}
+                          <div style={{ color: '#374151' }}>
+                            <strong>Relevant Clause:</strong> "{ref.snippet || ref.text_snippet || 'Clause details retrieved from corpus.'}"
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
