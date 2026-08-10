@@ -1131,17 +1131,31 @@ async def copilot_draft(
     session: AsyncSession = Depends(get_session),
 ) -> DraftGenerateResponse:
     """Generates a draft GR. Requires login (Task 2: "generating a draft")."""
-    # 1. Retrieve similar GRs for styling/reference — trim snippets to save tokens
-    hits = retrieval.search(payload.prompt, top_k=3)
+    is_marathi_output = payload.language.lower() == "marathi"
+    lang_code = "mr" if is_marathi_output else "en"
+
+    # 1. Retrieve similar GRs for styling/reference — trim snippets to save tokens.
+    # draft_language keeps retrieved examples in the requested output language
+    # (see retrieval.py's LANG_BOOST); same_lang_hits below additionally drops
+    # any off-language hit that slips through instead of just deprioritizing it,
+    # since these examples are shown verbatim to the LLM as context.
+    hits = retrieval.search(payload.prompt, top_k=3, draft_language=lang_code)
+    same_lang_hits = [h for h in hits if retrieval.is_marathi_text(h.snippet) == is_marathi_output]
+    hits = same_lang_hits or hits
 
     # 2. Query KnowledgeService for department & standard phrase guidelines
     from knowledge import get_knowledge_service
     ks = get_knowledge_service()
 
     def _dept_display(slug: str) -> str:
+        # Single-language name matching the requested output language — the
+        # old "English (Marathi)" bilingual string was being echoed verbatim
+        # by the LLM into Marathi-output references/headers, which is what
+        # produced English department names inside otherwise-Marathi drafts.
         entry = ks.find_department(slug)
         if entry:
-            return f"{entry.get('english')} ({entry.get('marathi')})"
+            name = entry.get('marathi') if is_marathi_output else entry.get('english')
+            return name or entry.get('english') or entry.get('marathi') or slug.replace("_", " ")
         return slug.replace("_", " ")
 
     examples_str = ""
