@@ -109,7 +109,6 @@ export default function ReferencesCard({ references = [], loading, hasGenerated 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               {displayRefs.map((ref, idx) => {
                 const isExpanded = expandedIndex === idx;
-                const scorePercent = ((ref.score || 0.88) * 100).toFixed(0);
 
                 return (
                   <div
@@ -142,16 +141,6 @@ export default function ReferencesCard({ references = [], loading, hasGenerated 
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{
-                          fontSize: '13px',
-                          fontWeight: 'bold',
-                          color: 'var(--blue)',
-                          background: '#dbeafe',
-                          padding: '3px 8px',
-                          borderRadius: '4px'
-                        }}>
-                          {scorePercent}% Similarity
-                        </span>
                         <span style={{ fontSize: '14px', fontWeight: 'bold' }}>{isExpanded ? '−' : '+'}</span>
                       </div>
                     </div>
