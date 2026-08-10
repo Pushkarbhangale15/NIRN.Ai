@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useEditor, EditorContent } from "@tiptap/react";
-import StarterKit from "@tiptap/starter-kit";
-import Underline from "@tiptap/extension-underline";
 
 import { api } from "../api.js";
 import { useLanguage } from "../LanguageContext.jsx";
 import { useAuth } from "../AuthContext.jsx";
 import { statusBadgeClass, statusLabel } from "../constants/workflowStatus.js";
 import DraftDiffView from "../components/drafting/DraftDiffView.jsx";
+import DraftViewer from "../components/drafting/DraftViewer.jsx";
 import HashBadge from "../components/HashBadge.jsx";
 
 // Mirrored locally rather than shared, matching this codebase's existing
@@ -91,16 +89,14 @@ function ReviewingOfficerView() {
   const [forwardError, setForwardError] = useState("");
   const [confirmMode, setConfirmMode] = useState(null); // null | 'unchanged' | 'edited'
 
-  const originalHtmlRef = useRef("");
+  // DraftViewer owns the actual Tiptap editor instance now (same
+  // editor/toolbar/brief-block as the Drafting Officer's own view — see
+  // findings/brief_topright_approval_consistency_fix.md) -- these two
+  // refs/state are how this page gets at what it needs from that editor
+  // for its own workflow (forwarding), via DraftViewer's onEditorReady/
+  // onDirtyChange props, without duplicating the editor itself.
+  const editorRef = useRef(null);
   const [isDirty, setIsDirty] = useState(false);
-
-  const editor = useEditor({
-    extensions: [StarterKit, Underline],
-    content: "",
-    onUpdate: ({ editor: ed }) => {
-      setIsDirty(originalHtmlRef.current !== "" && ed.getHTML() !== originalHtmlRef.current);
-    },
-  });
 
   const fetchQueue = useCallback(async () => {
     setQueueLoading(true);
@@ -125,10 +121,30 @@ function ReviewingOfficerView() {
     setOpenLoading(true);
     try {
       const detail = await api.getDraftDetail(draftId);
-      setOpenDraft(detail);
-      originalHtmlRef.current = detail.content;
+      // Same mapping History.jsx already uses to feed DraftViewer — see
+      // that file's own handleOpen. body_text takes detail.content
+      // (which convertGRToHTML safely handles whether it's still raw
+      // LLM plain text or already-saved HTML, via its own "looks like
+      // HTML already" check), and brief is carried through so the
+      // reviewing officer sees the exact same top-right brief block the
+      // drafting officer did.
+      setOpenDraft({
+        draft_id: detail.generated_draft_id,
+        title: detail.title,
+        department: detail.department,
+        body_text: detail.content,
+        language: detail.language,
+        created_at: detail.created_at,
+        gr_number: detail.gr_number,
+        references: detail.references || [],
+        status: detail.status,
+        returned_reason: detail.returned_reason,
+        brief: detail.brief,
+        // Not part of DraftViewer's own shape -- carried through only
+        // for this page's own "reviewing X's draft" banner text below.
+        drafted_by_name: detail.drafted_by_name,
+      });
       setIsDirty(false);
-      editor?.commands.setContent(detail.content);
     } catch (err) {
       setOpenError(err.message || "Failed to open this draft.");
     } finally {
@@ -142,15 +158,13 @@ function ReviewingOfficerView() {
     setForwardError("");
     try {
       if (withEdits) {
-        await api.forwardToApproval(openDraft.generated_draft_id, editor.getHTML(), editor.getText());
+        await api.forwardToApproval(openDraft.draft_id, editorRef.current.getHTML(), editorRef.current.getText());
       } else {
-        await api.forwardToApproval(openDraft.generated_draft_id, null, null);
+        await api.forwardToApproval(openDraft.draft_id, null, null);
       }
       setConfirmMode(null);
       setOpenDraft(null);
-      originalHtmlRef.current = "";
       setIsDirty(false);
-      editor?.commands.setContent("");
       fetchQueue();
     } catch (err) {
       setForwardError(err.message || t("approval_forward_error"));
@@ -177,7 +191,7 @@ function ReviewingOfficerView() {
             <QueueCard
               key={item.generated_draft_id}
               item={item}
-              isOpen={openDraft?.generated_draft_id === item.generated_draft_id}
+              isOpen={openDraft?.draft_id === item.generated_draft_id}
               onOpen={handleOpen}
               t={t}
               columns={[
@@ -215,32 +229,36 @@ function ReviewingOfficerView() {
 
             <ErrorBanner message={forwardError} />
 
-            <div className="gr-editor-card" style={{ marginBottom: 18 }}>
-              <div className="a4-paper-wrapper" style={{ maxHeight: 480 }}>
-                <div className="ProseMirror-print-wrapper">
-                  <EditorContent editor={editor} />
-                </div>
-              </div>
-            </div>
-
-            <div className="btn-row">
-              <button
-                type="button"
-                className="btn btn-ghost"
-                style={{ border: "1.5px solid var(--ink)" }}
-                disabled={forwarding}
-                onClick={() => setConfirmMode("unchanged")}
-              >
-                {t("approval_forward_unchanged_btn")}
-              </button>
-              <button
-                type="button"
-                className="btn btn-red"
-                disabled={forwarding || !isDirty}
-                onClick={() => setConfirmMode("edited")}
-              >
-                {t("approval_forward_edited_btn")}
-              </button>
+            <div style={{ marginBottom: 18 }}>
+              <DraftViewer
+                draft={openDraft}
+                loading={false}
+                onEditorReady={(ed) => { editorRef.current = ed; }}
+                onDirtyChange={setIsDirty}
+                extraActions={
+                  <>
+                    <button
+                      type="button"
+                      className="action-btn"
+                      disabled={forwarding}
+                      onClick={() => setConfirmMode("unchanged")}
+                      title={t("approval_forward_unchanged_btn")}
+                    >
+                      {t("approval_forward_unchanged_btn")}
+                    </button>
+                    <button
+                      type="button"
+                      className="action-btn"
+                      style={{ background: "var(--red)", color: "#fff", borderColor: "var(--ink)" }}
+                      disabled={forwarding || !isDirty}
+                      onClick={() => setConfirmMode("edited")}
+                      title={t("approval_forward_edited_btn")}
+                    >
+                      {t("approval_forward_edited_btn")}
+                    </button>
+                  </>
+                }
+              />
             </div>
           </>
         )}

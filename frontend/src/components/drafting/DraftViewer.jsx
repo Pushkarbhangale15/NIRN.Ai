@@ -474,7 +474,19 @@ export default function DraftViewer({
   onSubmitForReview,
   highlightTarget,
   onMarkResolved,
-  onCancelManualEdit
+  onCancelManualEdit,
+  // Lets other pages that show this same editor for a different workflow
+  // (e.g. Approval.jsx's Reviewing Officer view — see
+  // findings/brief_topright_approval_consistency_fix.md) reuse the exact
+  // same editor/toolbar/brief-block instead of duplicating it: extraActions
+  // renders additional buttons alongside Print/Copy/Export (e.g. "Forward
+  // Unchanged"/"Forward with Edits"), and onEditorReady/onDirtyChange
+  // expose what those pages' own workflow actions need (the live editor
+  // instance, and whether it's been edited) without this component having
+  // to know anything about their specific workflow.
+  extraActions,
+  onEditorReady,
+  onDirtyChange,
 }) {
   const { t, siteLanguage } = useLanguage();
   const isMr = siteLanguage === 'mr';
@@ -550,6 +562,19 @@ export default function DraftViewer({
       setIsDirty(savedHtmlRef.current !== null && ed.getHTML() !== savedHtmlRef.current);
     },
   });
+
+  // Expose the live editor instance and dirty state to the parent page,
+  // for pages that need their own workflow actions (e.g. Approval.jsx's
+  // "Forward with Edits", which needs editor.getHTML()/getText() and
+  // whether anything actually changed) without duplicating this whole
+  // component to get at them.
+  useEffect(() => {
+    onEditorReady?.(editor);
+  }, [editor, onEditorReady]);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   // Only load initial document content when a NEW draft is passed in
   useEffect(() => {
@@ -848,24 +873,29 @@ export default function DraftViewer({
           {exportError && <span className="error-badge">{exportError}</span>}
 
           <div className="gr-editor-btn-group">
-            {/* EXPLICIT MANUAL SAVE BUTTON */}
-            <button
-              type="button"
-              onClick={handleManualSave}
-              disabled={isSaving}
-              className="action-btn save-btn"
-              title="Save Document"
-            >
-              {isSaving ? (
-                <>
-                  <span className="spinner-small" /> Saving...
-                </>
-              ) : (
-                <>
-                  <IconSave /> Save
-                </>
-              )}
-            </button>
+            {/* EXPLICIT MANUAL SAVE BUTTON — only for pages that actually
+                have somewhere to save to; a page reusing this component
+                for a different workflow (no onSaveDraft) shouldn't show a
+                button whose click would silently do nothing server-side. */}
+            {onSaveDraft && (
+              <button
+                type="button"
+                onClick={handleManualSave}
+                disabled={isSaving}
+                className="action-btn save-btn"
+                title="Save Document"
+              >
+                {isSaving ? (
+                  <>
+                    <span className="spinner-small" /> Saving...
+                  </>
+                ) : (
+                  <>
+                    <IconSave /> Save
+                  </>
+                )}
+              </button>
+            )}
 
             {/* Submit for Review — only while this draft hasn't entered
                 the approval workflow yet (status === 'draft'); once
@@ -925,6 +955,8 @@ export default function DraftViewer({
             >
               {exporting === 'docx' ? <><span className="spinner-small" /> {t('export_exporting')}</> : <><IconDownload /> {t('export_download_docx')}</>}
             </button>
+
+            {extraActions}
           </div>
         </div>
       </div>
