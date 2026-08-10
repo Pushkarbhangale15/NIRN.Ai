@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
+import { Extension } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import TextAlign from '@tiptap/extension-text-align';
@@ -35,19 +36,45 @@ const formatDepartmentName = (value) => {
 // The officer's original drafting brief, shown as an unlabeled, bold,
 // right-aligned block above the masthead -- matching the title-line
 // pattern real GRs carry (see findings/brief_topright_display_implementation.md).
-// Verbatim: no truncation/reformatting, only HTML-escaping and preserving
-// the officer's own line breaks via <br>.
+// Verbatim: no truncation/reformatting, only HTML-escaping.
 const BRIEF_WORDS_PER_LINE = 4;
 
+// Two earlier approaches were tried and both failed for reasons confirmed
+// by measurement, not assumption -- see findings/brief_topright_justify_fix.md
+// and findings/brief_topright_justify_english_fix.md:
+//   1. text-align: justify never stretches a forced-break/single-line
+//      paragraph (standard CSS "last line" behaviour), so it silently did
+//      nothing on the <br>-joined lines used at the time.
+//   2. Character-count-based &nbsp; padding "worked" only by coincidence,
+//      because character count is not a reliable proxy for rendered pixel
+//      width in a proportional font -- confirmed by reproducing the exact
+//      failing English example and comparing it against constructed
+//      Marathi text with similarly-small natural character variance,
+//      which hit the identical failure. This affected BOTH scripts; it
+//      only *looked* Marathi-specific because the first test brief for
+//      each script happened to have different natural variance.
+//
+// This version instead measures each line's REAL rendered width in the
+// browser and computes the exact word-spacing needed -- language-agnostic
+// by construction, since it never assumes anything about average
+// character/word width for any script.
+//
+// Per-line independent word-spacing requires each line to be its own
+// ProseMirror paragraph NODE (attributes are per-node; a single
+// <br>-joined paragraph can't hold different values per visual line, and
+// this was the original bug's structural cause). BriefLineStyle (below)
+// adds the two custom node attributes this requires -- see its own
+// comment for why a custom extension is unavoidable here, verified
+// against the actual installed @tiptap/extension-paragraph and
+// @tiptap/core source rather than assumed.
 const buildBriefBlockHtml = (briefText) => {
   if (!briefText || !briefText.trim()) return '';
-  // Fixed word-count wrapping (4 words/line) instead of width-based
-  // wrapping -- each of the officer's own original lines (if the brief
-  // has embedded newlines) is independently regrouped into chunks of at
-  // most BRIEF_WORDS_PER_LINE whitespace-separated words, each chunk
-  // becoming its own line. \s+ splitting is script-agnostic: Marathi
-  // (Devanagari) word boundaries are plain whitespace exactly like
-  // English, so this needs no script-specific handling.
+  // Fixed word-count wrapping (4 words/line), same rule as before --
+  // each of the officer's own original lines (if the brief has embedded
+  // newlines) is independently regrouped into chunks of at most
+  // BRIEF_WORDS_PER_LINE whitespace-separated words. \s+ splitting is
+  // script-agnostic: Marathi (Devanagari) word boundaries are plain
+  // whitespace exactly like English.
   const wordGroups = briefText.split('\n').flatMap((line) => {
     const words = line.trim().split(/\s+/).filter(Boolean);
     const chunks = [];
@@ -56,58 +83,139 @@ const buildBriefBlockHtml = (briefText) => {
     }
     return chunks;
   });
-
-  // Justification approximation: this editor (TipTap/ProseMirror) only
-  // preserves a paragraph's `text-align` style -- confirmed by reading
-  // the installed @tiptap/extension-paragraph and @tiptap/extension-
-  // text-align source directly, not assumed. Any other inline style
-  // (word-spacing, a flexbox wrapper div, etc.) gets silently stripped
-  // on editor.commands.setContent() because nothing in this editor's
-  // schema declares an attribute for it. True pixel-width justification
-  // would need a new custom extension PLUS live DOM measurement (real
-  // glyph widths aren't knowable ahead of render) -- out of scope here;
-  // see findings/brief_topright_justify_fix.md. This is therefore a
-  // character-count approximation, not pixel-perfect: every FULL
-  // (BRIEF_WORDS_PER_LINE-word) group gets extra non-breaking spaces
-  // inserted between its words so its character count matches the
-  // longest full group in the block, which is a reasonable but
-  // imperfect proxy for equal rendered width in a proportional font --
-  // most exact for scripts with fairly uniform glyph widths, least
-  // exact for scripts like Devanagari where per-character width varies
-  // more (see the findings file for what was actually verified here).
-  // The trailing partial group (fewer than BRIEF_WORDS_PER_LINE words,
-  // when the brief's word count doesn't divide evenly) is left
-  // unpadded, matching standard justification's "last line" exception.
-  const fullGroupLengths = wordGroups
-    .filter((words) => words.length === BRIEF_WORDS_PER_LINE)
-    .map((words) => words.join(' ').length);
-  const targetLength = fullGroupLengths.length ? Math.max(...fullGroupLengths) : 0;
-
-  const lines = wordGroups.map((words) => {
-    const escapedWords = words.map(escapeHtml);
-    if (words.length !== BRIEF_WORDS_PER_LINE || escapedWords.length < 2) {
-      return escapedWords.join(' ');
-    }
-    const deficit = targetLength - words.join(' ').length;
-    if (deficit <= 0) return escapedWords.join(' ');
-    const gaps = escapedWords.length - 1;
-    const base = Math.floor(deficit / gaps);
-    const remainder = deficit % gaps;
-    let out = escapedWords[0];
-    for (let i = 1; i < escapedWords.length; i++) {
-      const extraSpaces = base + (i - 1 < remainder ? 1 : 0);
-      out += ' ' + '&nbsp;'.repeat(extraSpaces) + escapedWords[i];
-    }
-    return out;
-  });
-
-  // No max-width/margin-left: a box-width constraint would risk forcing
-  // a second, browser-driven wrap inside a line meant to hold exactly
-  // BRIEF_WORDS_PER_LINE words. text-align: right still pushes each
-  // line flush to the right edge, matching the block's existing
-  // right-side position on the page.
-  return `<p style="text-align: right;"><strong>${lines.join('<br>')}</strong></p>`;
+  // data-brief-line marks each paragraph for the measurement effect to
+  // find (via BriefLineStyle's briefLine attribute, parsed from this
+  // same marker on initial content load). Word-spacing itself is NOT
+  // set here -- it can't be, until each line's natural width is known,
+  // which requires the browser to have actually laid it out first.
+  return wordGroups
+    .map((words) => `<p data-brief-line="true" style="text-align: right;"><strong>${words.map(escapeHtml).join(' ')}</strong></p>`)
+    .join('');
 };
+
+// Custom extension: this editor's schema (TipTap/ProseMirror) only
+// preserves a paragraph's `text-align` -- confirmed by reading the
+// installed @tiptap/extension-paragraph (no generic style/attr
+// passthrough at all) and @tiptap/extension-text-align (parses/re-emits
+// ONLY element.style.textAlign) source directly. Anything else --
+// word-spacing, a data- marker, a tighter margin -- is silently dropped
+// on editor.commands.setContent() unless a matching attribute is
+// registered, exactly the same way TextAlign registers `textAlign`. This
+// mirrors that exact pattern for the two things the brief block needs:
+// - briefLine: marks/finds each brief-block paragraph (data-brief-line)
+//   and gives it margin-bottom: 0 so the lines stay visually tight
+//   together as one block, not spaced apart by the editor's normal
+//   8px per-paragraph margin (.ProseMirror p in index.css).
+// - briefWordSpacing: sacked onto a specific line by the measurement
+//   effect below, once that line's real rendered width is known.
+// Confirmed (by reading @tiptap/core's mergeAttributes source) that
+// multiple attributes each contributing a `style` key -- this one's
+// margin-bottom/word-spacing alongside TextAlign's text-align -- are
+// merged into one combined style string, not overwritten.
+const BriefLineStyle = Extension.create({
+  name: 'briefLineStyle',
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['paragraph'],
+        attributes: {
+          briefLine: {
+            default: false,
+            parseHTML: (element) => element.hasAttribute('data-brief-line'),
+            renderHTML: (attributes) => {
+              if (!attributes.briefLine) return {};
+              return { 'data-brief-line': 'true', style: 'margin-bottom: 0' };
+            },
+          },
+          briefWordSpacing: {
+            default: null,
+            parseHTML: (element) => element.style.wordSpacing || null,
+            renderHTML: (attributes) => {
+              if (!attributes.briefWordSpacing) return {};
+              return { style: `word-spacing: ${attributes.briefWordSpacing}` };
+            },
+          },
+        },
+      },
+    ];
+  },
+});
+
+// Measures each brief-block line's real rendered width (post-layout) and
+// applies the exact word-spacing needed to stretch every FULL
+// (BRIEF_WORDS_PER_LINE-word) line to match the widest full line --
+// language-agnostic because it's driven entirely by actual measured
+// pixels, never an assumption about average word/character width for any
+// script. The trailing partial line (fewer than BRIEF_WORDS_PER_LINE
+// words) is left at its natural width, matching standard justification's
+// last-line exception -- still right-aligned via text-align, so it still
+// ends flush on the right edge same as every other line.
+function justifyBriefLines(editor, onSettled) {
+  if (!editor) return;
+
+  // Clear any word-spacing from a previous run first, so remeasuring
+  // (e.g. after the draft/brief changes) always reads each line's TRUE
+  // unspaced width rather than a stale, already-stretched one.
+  const clearTr = editor.state.tr;
+  let clearedAny = false;
+  editor.state.doc.descendants((node, pos) => {
+    if (node.attrs.briefLine && node.attrs.briefWordSpacing) {
+      clearTr.setNodeAttribute(pos, 'briefWordSpacing', null);
+      clearedAny = true;
+    }
+  });
+  if (clearedAny) editor.view.dispatch(clearTr);
+
+  // Deferred to the next animation frame so the DOM has actually painted
+  // the (now unspaced) content before measuring -- getBoundingClientRect()
+  // needs real layout, not just the just-dispatched transaction.
+  requestAnimationFrame(() => {
+    if (editor.isDestroyed) {
+      onSettled?.();
+      return;
+    }
+    const briefNodes = [];
+    editor.state.doc.descendants((node, pos) => {
+      if (!node.attrs.briefLine) return;
+      const dom = editor.view.nodeDOM(pos);
+      if (!dom) return;
+      // nodeDOM(pos) is the <p> itself -- a block-level element whose own
+      // getBoundingClientRect() reflects the full container width (right-
+      // alignment shifts content WITHIN that box, it doesn't shrink the
+      // box), not the actual rendered text width. The <strong> mark
+      // wrapping the text is inline by default, so ITS rect correctly
+      // shrink-wraps to the real glyph width -- that's what must be
+      // measured for this to mean anything.
+      const textEl = dom.querySelector('strong') || dom;
+      const wordCount = (textEl.textContent || '').trim().split(/\s+/).filter(Boolean).length;
+      briefNodes.push({ pos, wordCount, width: textEl.getBoundingClientRect().width });
+    });
+
+    const fullLineWidths = briefNodes
+      .filter((n) => n.wordCount === BRIEF_WORDS_PER_LINE)
+      .map((n) => n.width);
+
+    if (briefNodes.length > 0 && fullLineWidths.length > 0) {
+      const targetWidth = Math.max(...fullLineWidths);
+      const tr = editor.state.tr;
+      let changed = false;
+      briefNodes.forEach(({ pos, wordCount, width }) => {
+        if (wordCount !== BRIEF_WORDS_PER_LINE) return; // last partial line: leave natural
+        const deficit = targetWidth - width;
+        if (deficit <= 0.5) return; // already at/above target (the widest line itself)
+        const spacingPx = deficit / (wordCount - 1);
+        tr.setNodeAttribute(pos, 'briefWordSpacing', `${spacingPx.toFixed(2)}px`);
+        changed = true;
+      });
+      if (changed) editor.view.dispatch(tr);
+    }
+    // Always notify, even when there was nothing to justify (no brief
+    // block, or only a single/partial line) -- the caller uses this to
+    // refresh its saved-HTML baseline so this automatic layout pass is
+    // never mistaken for an unsaved officer edit.
+    onSettled?.();
+  });
+}
 
 const IconSave = () => (
   <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 24 24">
@@ -430,6 +538,7 @@ export default function DraftViewer({
       TextAlign.configure({
         types: ['heading', 'paragraph'],
       }),
+      BriefLineStyle,
       TextStyle,
       FontFamily,
       Color,
@@ -457,6 +566,16 @@ export default function DraftViewer({
       savedHtmlRef.current = formattedHtml;
       setIsDirty(false);
       setLastSavedAt(null);
+      // Real-width justification requires actual layout, so it runs as a
+      // follow-up pass once the content above is on screen -- see
+      // justifyBriefLines. Refresh the saved-HTML baseline once it
+      // settles so this automatic pass is never flagged as an unsaved
+      // edit (onUpdate's isDirty check compares live HTML against this
+      // same ref).
+      justifyBriefLines(editor, () => {
+        savedHtmlRef.current = editor.getHTML();
+        setIsDirty(false);
+      });
     }
   }, [draft, editor]);
 
