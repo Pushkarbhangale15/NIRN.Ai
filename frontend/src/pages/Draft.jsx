@@ -405,7 +405,7 @@ export default function Draft() {
                 )}
                 {activeReviewTab === "references" && (
                   <ReferencesCard
-                    references={analysisReport?.references || draftResult?.references}
+                    references={draftResult?.references || analysisReport?.references}
                     loading={analysisLoading}
                     hasGenerated={Boolean(draftResult)}
                   />
