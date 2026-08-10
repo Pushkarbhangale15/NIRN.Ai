@@ -289,13 +289,58 @@ def _add_header_block(document: Document, *, department: str, gr_number: Optiona
     p_pr.append(p_borders)
 
 
-def _add_subject(document: Document, title: str, is_marathi: bool) -> None:
+BRIEF_WORDS_PER_LINE = 4
+
+
+def _add_subject(document: Document, brief: Optional[str], is_marathi: bool) -> None:
+    """
+    The officer's original drafting brief -- unlabeled, bold, right-
+    positioned, broken into groups of at most BRIEF_WORDS_PER_LINE words,
+    mirroring the TipTap editor/PDF export's brief block (see
+    findings/brief_topright_*.md). Sourced from the real brief text
+    (generated_drafts.brief), never the synthesized `title` field this
+    used to render as a labeled "Subject:"/"विषय:" line -- that field is
+    "Draft GR: " + the first 50 characters of the brief, not the brief
+    itself, and predates the brief-block work entirely.
+
+    No DOM-measurement workaround needed here, unlike the editor's own
+    fix for the same visual goal (see brief_topright_justify_english_fix_v2.md):
+    Word's own paragraph-level JUSTIFY, applied to a paragraph containing
+    forced line breaks, stretches EVERY line except the true last one to
+    fill the paragraph's available width. This is already known and
+    documented in this same file -- see _plain_text_to_paragraph_html's
+    docstring above, which describes this exact behavior as a bug to
+    guard against for body text ("stretching a five-word line to fill
+    the entire text width"). Here it's exactly the desired effect: Word's
+    own real layout engine computes genuinely equal-width lines using
+    its own real font metrics, not an estimate.
+
+    left_indent narrows the paragraph and keeps its right edge at the
+    normal page margin (no right_indent set), so JUSTIFY's target width
+    is roughly the right half of the text column, matching the editor's
+    original right-positioned block -- rather than stretching lines
+    across the full page width, which plain JUSTIFY on an unindented
+    paragraph would otherwise do.
+    """
+    if not brief or not brief.strip():
+        # No brief exists for OCR-uploaded drafts (routes.py stores
+        # brief=None for that path) -- nothing to render, matching the
+        # editor's own behaviour for the identical case (see
+        # brief_topright_display_implementation.md).
+        return
+
+    words = brief.strip().split()
+    word_groups = [words[i:i + BRIEF_WORDS_PER_LINE] for i in range(0, len(words), BRIEF_WORDS_PER_LINE)]
+
     p = document.add_paragraph()
-    label = "विषय" if is_marathi else "Subject"
-    run_label = p.add_run(f"{label}: ")
-    _set_run_font(run_label, size_pt=12, bold=True)
-    run_title = p.add_run(title)
-    _set_run_font(run_title, size_pt=12, bold=True)
+    p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    p.paragraph_format.left_indent = Inches(3.0)
+
+    for i, group in enumerate(word_groups):
+        if i > 0:
+            p.add_run().add_break()
+        run = p.add_run(" ".join(group))
+        _set_run_font(run, size_pt=12, bold=True)
 
 
 def _add_references_section(document: Document, references, is_marathi: bool) -> None:
@@ -355,7 +400,7 @@ def _add_page_numbers(document: Document) -> None:
 
 def generate_gr_docx(
     *,
-    title: str,
+    brief: Optional[str],
     department: str,
     gr_number: Optional[str],
     issue_date: date_type,
@@ -377,6 +422,14 @@ def generate_gr_docx(
 
     _configure_fallback_style(document)
 
+    # Brief block goes FIRST -- above the masthead, at the very top of
+    # the document, matching where it sits in the TipTap editor and PDF
+    # export (see findings/brief_topright_display_implementation.md).
+    # The old _add_subject() call used to sit after _add_header_block(),
+    # which was correct for a labeled "Subject:" line following the
+    # masthead, but is the wrong position now that this renders the same
+    # above-the-masthead block the editor/PDF use.
+    _add_subject(document, brief, is_marathi)
     _add_header_block(
         document,
         department=department,
@@ -384,7 +437,6 @@ def generate_gr_docx(
         issue_date=issue_date.strftime("%d/%m/%Y"),
         is_marathi=is_marathi,
     )
-    _add_subject(document, title, is_marathi)
     _add_references_section(document, references, is_marathi)
     _render_html_body(document, content_html)
     _add_signature_block(document, name=officer_name, designation=officer_designation, is_marathi=is_marathi)
@@ -426,7 +478,7 @@ async def export_docx(
 
     try:
         docx_bytes = generate_gr_docx(
-            title=row.title,
+            brief=row.brief,
             department=row.department,
             gr_number=row.gr_number,
             issue_date=row.created_at.date(),
