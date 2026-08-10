@@ -408,6 +408,12 @@ export default function Draft() {
                     references={draftResult?.references || analysisReport?.references}
                     loading={analysisLoading}
                     hasGenerated={Boolean(draftResult)}
+                    metadata={{
+                      title: draftResult?.title,
+                      department: draftResult?.department || department,
+                      language,
+                      grId: draftResult?.draft_id,
+                    }}
                   />
                 )}
                 {activeReviewTab === "terminology" && (

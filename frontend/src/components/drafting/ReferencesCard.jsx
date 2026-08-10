@@ -2,14 +2,20 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useLanguage } from '../../LanguageContext.jsx';
 import { api } from '../../api.js';
+import { generateReferencesReportPDF } from '../../utils/pdfExport.js';
 
 const IconLink = () => (
   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
     <path d="M3.9 12a5 5 0 0 1 5-5H13v2H8.9a3 3 0 0 0 0 6H13v2H8.9a5 5 0 0 1-5-5Zm7.1 1h2v-2h-2v-2H8.9a5 5 0 0 0 0 10H11v-2h-2.1a3 3 0 0 1 0-6H11Zm4.1-6H15v2h4.1a3 3 0 0 1 0 6H15v2h4.1a5 5 0 0 0 0-10Z" />
   </svg>
 );
+const IconDownload = () => (
+  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 24 24">
+    <path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
+  </svg>
+);
 
-export default function ReferencesCard({ references = [], loading, hasGenerated }) {
+export default function ReferencesCard({ references = [], loading, hasGenerated, metadata = {} }) {
   const { t, siteLanguage } = useLanguage();
   const isMr = siteLanguage === 'mr';
   const [isOpen, setIsOpen] = useState(true);
@@ -69,6 +75,8 @@ export default function ReferencesCard({ references = [], loading, hasGenerated 
     }
   };
 
+  const [generatingReport, setGeneratingReport] = useState(false);
+
   if (!hasGenerated) {
     return (
       <div style={{
@@ -112,6 +120,20 @@ export default function ReferencesCard({ references = [], loading, hasGenerated 
       reason: "Referenced for financial delegation compliance."
     }
   ];
+
+  // Reports every reference currently shown on the card (displayRefs),
+  // not just whichever one happens to be expanded.
+  const handleDownloadReport = async () => {
+    if (generatingReport) return;
+    setGeneratingReport(true);
+    try {
+      await generateReferencesReportPDF(displayRefs, metadata);
+    } catch (err) {
+      console.error('References report PDF generation failed:', err);
+    } finally {
+      setGeneratingReport(false);
+    }
+  };
 
   return (
     <div style={{
@@ -162,7 +184,34 @@ export default function ReferencesCard({ references = [], loading, hasGenerated 
               <span className="spinner" /> <span style={{ fontSize: '14px' }}>Resolving GR citations...</span>
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <button
+                type="button"
+                onClick={handleDownloadReport}
+                disabled={generatingReport}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  padding: '14px 18px',
+                  minHeight: '48px',
+                  fontSize: isMr ? '16px' : '15px',
+                  fontWeight: 'bold',
+                  background: 'var(--blue)',
+                  color: '#fff',
+                  border: '2px solid var(--ink)',
+                  borderRadius: '8px',
+                  boxShadow: '0 3px 0 var(--ink)',
+                  cursor: generatingReport ? 'wait' : 'pointer',
+                  opacity: generatingReport ? 0.85 : 1
+                }}
+              >
+                <IconDownload />
+                {generatingReport ? t('draft_generating_pdf') : t('draft_download_references_report')}
+              </button>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               {displayRefs.map((ref, idx) => {
                 const isExpanded = expandedIndex === idx;
 
@@ -247,6 +296,7 @@ export default function ReferencesCard({ references = [], loading, hasGenerated 
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
         </div>
