@@ -1,4 +1,4 @@
-import React, { createContext, useState, useContext, useEffect } from 'react';
+import React, { createContext, useState, useContext, useEffect, useRef } from 'react';
 import { api } from './api.js';
 
 const DraftContext = createContext(null);
@@ -18,6 +18,8 @@ export function DraftProvider({ children }) {
   });
   const [error, setError] = useState("");
   const [activeReviewTab, setActiveReviewTab] = useState("compliance");
+  const [cancelled, setCancelled] = useState(false);
+  const generateControllerRef = useRef(null);
 
   useEffect(() => {
     localStorage.setItem("nirn_draft_prompt", prompt);
@@ -32,14 +34,17 @@ export function DraftProvider({ children }) {
 
   const handleGenerate = async () => {
     if (!prompt.trim() || !department) return;
+    const controller = new AbortController();
+    generateControllerRef.current = controller;
     setLoading(true);
     setError("");
+    setCancelled(false);
     setDraftResult(null);
     setAnalysisReport(null);
     setCurrentStage(1);
 
     try {
-      const res = await api.copilotDraft(prompt, language.toLowerCase(), department);
+      const res = await api.copilotDraft(prompt, language.toLowerCase(), department, controller.signal);
       setDraftResult(res);
       setCurrentStage(2);
 
@@ -56,11 +61,26 @@ export function DraftProvider({ children }) {
       }
       setCurrentStage(5);
     } catch (err) {
-      setError(err.message || "Draft generation failed.");
+      if (err.name === "AbortError") {
+        setCancelled(true);
+      } else {
+        setError(err.message || "Draft generation failed.");
+      }
       setCurrentStage(0);
     } finally {
       setLoading(false);
       setAnalysisLoading(false);
+      generateControllerRef.current = null;
+    }
+  };
+
+  // User-initiated stop. Only aborts the frontend's own wait — the request
+  // may already be past the LLM call server-side, in which case the draft
+  // simply finishes generating unseen. handleGenerate's catch block picks
+  // up the AbortError and does all state cleanup, so this just signals it.
+  const cancelGenerate = () => {
+    if (generateControllerRef.current) {
+      generateControllerRef.current.abort();
     }
   };
 
@@ -170,8 +190,10 @@ export function DraftProvider({ children }) {
     draftResult, setDraftResult,
     analysisReport, setAnalysisReport,
     error, setError,
+    cancelled, setCancelled,
     activeReviewTab, setActiveReviewTab,
     handleGenerate,
+    cancelGenerate,
     handleReset,
     handleSaveDraft,
     handleSubmitForReview,

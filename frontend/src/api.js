@@ -85,10 +85,11 @@ export const api = {
     request(`/api/official-gr/${grId}?department=${encodeURIComponent(department)}&date=${encodeURIComponent(date)}&subject=${encodeURIComponent(subject)}`),
 
   // ── Copilot ──────────────────────────────────────────────────
-  copilotDraft: (prompt, language = "english", department = null) =>
+  copilotDraft: (prompt, language = "english", department = null, signal = undefined) =>
     request("/api/copilot/draft", {
       method: "POST",
       body: JSON.stringify({ prompt, language, department }),
+      signal,
     }),
 
   copilotCompare: (grId1, grId2) =>

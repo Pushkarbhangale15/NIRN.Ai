@@ -65,12 +65,22 @@ export default function Draft() {
     draftResult, setDraftResult,
     analysisReport, setAnalysisReport,
     error,
+    cancelled, setCancelled,
     activeReviewTab, setActiveReviewTab,
     handleGenerate,
+    cancelGenerate,
     handleReset,
     handleSaveDraft,
     handleSubmitForReview
   } = useDraft();
+
+  // Cancellation banner is a brief confirmation, not a persistent error —
+  // clear it on its own after a few seconds.
+  useEffect(() => {
+    if (!cancelled) return;
+    const timeout = setTimeout(() => setCancelled(false), 4000);
+    return () => clearTimeout(timeout);
+  }, [cancelled, setCancelled]);
 
   // Shared across "Resolve All" and "Resolve Selected" — both run the same
   // sequential batch, and a single in-flight flag naturally prevents the two
@@ -315,6 +325,19 @@ export default function Draft() {
                   <IconAlert /> {error}
                 </div>
               )}
+              {cancelled && !error && (
+                <div style={{
+                  background: '#eff6ff',
+                  border: '2px solid var(--blue)',
+                  color: 'var(--blue)',
+                  padding: '12px 16px',
+                  borderRadius: '8px',
+                  fontWeight: 'bold',
+                  marginBottom: '16px'
+                }}>
+                  {t('draft_generation_cancelled')}
+                </div>
+              )}
               {draftResult?.status === 'draft' && draftResult?.returned_reason && (
                 <div className="returned-banner">
                   <strong>⚠ {t('draft_returned_banner_title')}</strong>
@@ -329,6 +352,7 @@ export default function Draft() {
                 highlightTarget={editingConflict?.draft_clause}
                 onMarkResolved={handleMarkResolved}
                 onCancelManualEdit={editingConflict ? handleCancelManualEdit : undefined}
+                onCancelGenerate={cancelGenerate}
               />
             </div>
 
