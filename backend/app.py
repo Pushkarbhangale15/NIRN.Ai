@@ -26,7 +26,6 @@ from admin_routes import router as admin_router
 from auth_routes import router as auth_router
 from config import settings
 from export_docx import router as export_router
-from export_encrypt import router as export_encrypt_router
 from knowledge import get_knowledge_service
 from rate_limit import limiter
 from routes import router
@@ -79,7 +78,6 @@ app.include_router(router)
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(export_router)
-app.include_router(export_encrypt_router)
 app.include_router(workflow_router)
 
 @app.get("/", tags=["health"])
@@ -125,4 +123,10 @@ logger.info("%s v%s | vector DB: %s | LLM: %s | KB Terms: %d",
             settings.APP_NAME, settings.VERSION,
             retrieval.is_connected(), llm.is_configured(),
             get_knowledge_service().get_summary_stats().get("total_terms", 0))
+
+if settings.LLM_PROVIDER == "ollama":
+    logger.info("LLM provider: ollama | URL: %s | model: %s",
+                settings.OLLAMA_BASE_URL, settings.OLLAMA_MODEL)
+else:
+    logger.info("LLM provider: %s | model: %s", settings.LLM_PROVIDER, settings.LLM_MODEL)
 

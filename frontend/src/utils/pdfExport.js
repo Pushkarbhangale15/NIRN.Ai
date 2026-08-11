@@ -370,8 +370,7 @@ function buildFullReportHtml(draftText, conflicts, metadata, now) {
 }
 
 // Returns { blob, filename } instead of triggering the browser download
-// itself — every caller now routes the blob through the password-lock
-// flow (see utils/passwordProtect.js) before anything reaches disk.
+// itself — callers pass this to utils/downloadFile.js.
 async function renderHtmlToPdf(html, filename, repeatingFooter) {
   // Deliberately left detached from document.body. html2pdf.js clones
   // whatever node is passed to .from() into its own hidden capture

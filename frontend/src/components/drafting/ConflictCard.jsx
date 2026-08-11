@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useLanguage } from '../../LanguageContext.jsx';
 import { generateConflictPDF } from '../../utils/pdfExport.js';
-import { usePasswordLockDownload } from '../../hooks/usePasswordLockDownload.js';
-import PasswordLockModal from '../common/PasswordLockModal.jsx';
+import { downloadFile } from '../../utils/downloadFile.js';
 
 const IconWarningTriangle = () => (
 
@@ -50,7 +49,6 @@ export default function ConflictCard({
   const [ignoredOpen, setIgnoredOpen] = useState(false);
   const [generatingFull, setGeneratingFull] = useState(false);
   const [generatingIdx, setGeneratingIdx] = useState(null);
-  const { requestDownload, modalState } = usePasswordLockDownload();
   const [selectedIds, setSelectedIds] = useState(() => new Set());
 
   const toggleSelected = (conflictId) => {
@@ -95,13 +93,14 @@ export default function ConflictCard({
     if (generatingFull) return;
     setGeneratingFull(true);
     try {
-      requestDownload('Full Conflict Report (PDF)', () => generateConflictPDF(draftText, activeConflicts, {
+      const { blob, filename } = await generateConflictPDF(draftText, activeConflicts, {
         ...metadata,
         reportType: 'full',
         templateIssues,
         references,
         summary,
-      }));
+      });
+      downloadFile(blob, filename);
     } catch (err) {
       console.error('Full conflict report PDF generation failed:', err);
     } finally {
@@ -113,10 +112,11 @@ export default function ConflictCard({
     if (generatingIdx !== null) return;
     setGeneratingIdx(idx);
     try {
-      requestDownload('Conflict Report (PDF)', () => generateConflictPDF(draftText, conflict, {
+      const { blob, filename } = await generateConflictPDF(draftText, conflict, {
         ...metadata,
         reportType: 'individual',
-      }));
+      });
+      downloadFile(blob, filename);
     } catch (err) {
       console.error('Conflict report PDF generation failed:', err);
     } finally {
@@ -653,8 +653,6 @@ export default function ConflictCard({
           )}
         </div>
       )}
-
-      <PasswordLockModal {...modalState} />
     </div>
   );
 

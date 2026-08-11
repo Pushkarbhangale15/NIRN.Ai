@@ -233,40 +233,6 @@ export const api = {
     return { blob, filename };
   },
 
-  // Password-protects an already-generated export (PDF or DOCX blob)
-  // natively — a real encrypted PDF (pikepdf) or a real encrypted DOCX
-  // (msoffcrypto-tool), not a ZIP wrapper. See backend/export_encrypt.py
-  // and utils/passwordProtect.js for the full flow — used by every
-  // download trigger point identically, regardless of role or report type.
-  encryptExport: async (blob, filename, password) => {
-    const formData = new FormData();
-    formData.append("file", blob, filename);
-    formData.append("filename", filename);
-    formData.append("password", password);
-
-    const headers = {};
-    if (_authToken) headers["Authorization"] = `Bearer ${_authToken}`;
-
-    const res = await fetch("/api/export/encrypt", {
-      method: "POST",
-      headers,
-      body: formData,
-    });
-    if (!res.ok) {
-      let detail = `Encryption failed (${res.status})`;
-      try {
-        const body = await res.json();
-        if (body.detail) detail = typeof body.detail === "string" ? body.detail : detail;
-      } catch { /* keep default detail */ }
-      throw new Error(detail);
-    }
-    const disposition = res.headers.get("Content-Disposition") || "";
-    const match = disposition.match(/filename="?([^"]+)"?/);
-    const encryptedFilename = match ? match[1] : filename;
-    const encryptedBlob = await res.blob();
-    return { blob: encryptedBlob, filename: encryptedFilename };
-  },
-
   uploadGrFile: async (file) => {
     const formData = new FormData();
     formData.append("file", file);
