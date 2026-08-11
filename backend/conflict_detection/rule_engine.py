@@ -169,6 +169,7 @@ def check_deterministic_conflicts(
                     existing_gr_id=matched_gr_id,
                     existing_gr_title=matched_gr_title,
                     existing_department=matched_department or "",
+                    existing_gr_date=matched_gr_date,
                     source_url=source_url,
                 )
 
@@ -190,6 +191,7 @@ def check_deterministic_conflicts(
                 existing_gr_id=matched_gr_id,
                 existing_gr_title=matched_gr_title,
                 existing_department=matched_department or "",
+                existing_gr_date=matched_gr_date,
                 source_url=source_url,
             )
 

@@ -31,6 +31,12 @@ class ConflictReportItem(BaseModel):
     existing_gr_id: str = Field(default="", description="GR id of the matched existing clause.")
     existing_gr_title: str = Field(default="", description="Title of the matched existing GR.")
     existing_department: str = Field(default="", description="Department that issued the matched GR.")
+    existing_gr_date: Optional[str] = Field(
+        default=None,
+        description="Issue date of the matched existing GR (ISO string, e.g. '2026-04-21'), when "
+                    "known -- needed so a redundant-relation card can show gr_id/title/date inline "
+                    "without a follow-up lookup.",
+    )
     source_url: Optional[str] = Field(default=None, description="Official source URL of the matched GR.")
 
 
@@ -52,6 +58,14 @@ class RetrievalCandidateTrace(BaseModel):
                                                 "MAX_CLAUSES_FOR_LLM budget -- i.e. an LLM call was made for it.")
     rule_engine_result: str = Field(..., description="'conflict' or 'no_conflict' -- the deterministic "
                                                         "rule engine runs on every candidate unconditionally.")
+    reranker_score: Optional[float] = Field(
+        default=None,
+        description="The cross-encoder reranker's score for this candidate against the clause -- "
+                    "the value that actually decides which candidates make the top CANDIDATES_PER_CLAUSE "
+                    "cut, unlike `score` above (the pre-rerank bi-encoder value). Populated for every "
+                    "candidate the reranker scored, whether or not it was selected. None only if "
+                    "reranking itself failed for this clause (reranker.py falls back to bi-encoder order).",
+    )
 
 
 class ClauseRetrievalTrace(BaseModel):
@@ -72,4 +86,11 @@ class ClauseRetrievalTrace(BaseModel):
                                                                   "top_k candidates were LLM-eligible by rank.")
     candidates_returned: int = Field(..., description="Actual candidate count returned -- may be less than "
                                                          "top_k if the index has few relevant entries.")
+    distinct_candidate_ratio: Optional[float] = Field(
+        default=None,
+        description="Distinct GR count / total candidate count in this clause's raw retrieval pool -- "
+                    "e.g. 0.4 means the pool of `candidates_returned` slots only covers 40% as many "
+                    "distinct GRs (the rest are repeat chunks of the same source documents). None when "
+                    "boilerplate_skipped (no candidates were ever retrieved) or candidates_returned == 0.",
+    )
     candidates: List[RetrievalCandidateTrace] = Field(default_factory=list)

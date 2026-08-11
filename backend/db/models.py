@@ -247,6 +247,16 @@ class DraftConflict(Base):
     detected_by: Mapped[ConflictDetectedBy] = mapped_column(
         _pg_enum(ConflictDetectedBy, "conflict_detected_by"), nullable=False
     )
+    # Plain string, not a Postgres enum like severity/detected_by above -- this taxonomy
+    # (schemas.Relation) is still evolving, and a plain column avoids the ALTER TYPE
+    # transaction restrictions of extending a Postgres enum later. Nullable: existing
+    # rows predate this column and have no relation on record (routes.py falls back to
+    # OVERLAP for those, matching the previous hardcoded behavior exactly).
+    relation: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Only meaningful (and only ever populated) when relation == "redundant" -- the
+    # specific action an officer should take. NULL for CONFLICT/OVERLAP rows and for
+    # anything persisted before this column existed.
+    recommendation: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_dismissed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     dismissed_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_resolved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

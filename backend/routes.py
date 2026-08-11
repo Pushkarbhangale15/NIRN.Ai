@@ -181,6 +181,9 @@ def _severity_to_db(sev: Optional[str]) -> str:
     return s if s in ("low", "medium", "high") else "medium"
 
 
+_RELATION_BY_DB_VALUE = {r.value: r for r in Relation}
+
+
 def _conflict_hit_to_dict(c: ConflictHit) -> dict:
     return {
         "source_of_conflict": c.existing_department or c.existing_gr_title or "Unknown",
@@ -188,9 +191,12 @@ def _conflict_hit_to_dict(c: ConflictHit) -> dict:
         "draft_excerpt": c.draft_clause,
         "conflicting_gr_id": c.existing_gr_id,
         "source_gr_title": c.existing_gr_title,
+        "source_gr_date": c.existing_gr_date,
         "severity": _severity_to_db(c.severity),
         "justification": c.justification,
         "detected_by": "llm_verifier",
+        "relation": c.relation.value if hasattr(c.relation, "value") else c.relation,
+        "recommendation": c.recommendation,
     }
 
 
@@ -200,7 +206,12 @@ def _conflict_row_to_hit(row) -> "ConflictHit":
     fresh detection pass (resolved, or still-open but not reproduced by the
     current run) — confidence/category/source_url aren't columns on
     DraftConflict, so those are fixed constants here, unlike the richer
-    per-item values a freshly detected ConflictReportItem carries."""
+    per-item values a freshly detected ConflictReportItem carries.
+
+    relation/recommendation read the real persisted values (added alongside
+    "redundant" support) -- rows written before that migration have NULL in
+    both columns, so this falls back to OVERLAP/None for them, matching the
+    previous hardcoded behavior exactly for old data."""
     return ConflictHit(
         conflict_id=row.conflict_id,
         draft_clause=row.draft_excerpt or "",
@@ -208,9 +219,11 @@ def _conflict_row_to_hit(row) -> "ConflictHit":
         existing_gr_title=row.source_gr_title or "",
         existing_department=row.source_of_conflict or "",
         existing_clause=row.conflicting_text or "",
-        relation=Relation.OVERLAP,
+        existing_gr_date=row.source_gr_date.isoformat() if row.source_gr_date else None,
+        relation=_RELATION_BY_DB_VALUE.get(row.relation, Relation.OVERLAP),
         confidence=1.0,
         justification=row.justification,
+        recommendation=row.recommendation,
         source_url=None,
         conflict_type="Policy Conflict",
         severity=row.severity.value if hasattr(row.severity, "value") else row.severity,
@@ -850,9 +863,12 @@ async def run_conflict_detection(
                         "draft_excerpt": item.draft_clause,
                         "conflicting_gr_id": item.existing_gr_id,
                         "source_gr_title": item.existing_gr_title,
+                        "source_gr_date": item.existing_gr_date,
                         "severity": _to_db_severity(item.severity),
                         "justification": item.reason,
                         "detected_by": "llm_verifier",
+                        "relation": item.relation,
+                        "recommendation": item.recommendation,
                     }
                     for item in to_insert_items
                 ],
@@ -871,9 +887,11 @@ async def run_conflict_detection(
             existing_gr_title=item.existing_gr_title,
             existing_department=item.existing_department,
             existing_clause=item.matched_clause,
-            relation=Relation.OVERLAP if item.relation == "overlap" else Relation.CONFLICT,
+            existing_gr_date=item.existing_gr_date,
+            relation=_RELATION_BY_DB_VALUE.get(item.relation, Relation.CONFLICT),
             confidence=item.confidence,
             justification=item.reason,
+            recommendation=item.recommendation,
             source_url=item.source_url,
             conflict_type=item.category,
             severity=item.severity,
@@ -960,11 +978,16 @@ async def run_full_analysis(
     errors = sum(1 for i in template_issues if i.severity == Severity.ERROR)
     warnings = sum(1 for i in template_issues if i.severity == Severity.WARNING)
     unresolved = sum(1 for r in reference_hits if not r.found_in_corpus)
-    top_confidence = max((c.confidence for c in conflicts), default=0.0)
+    # relation=="redundant" is a surfaced warning, not a conflict -- it must not block
+    # issuance, count toward the Active Conflicts badge, or drive the summary's
+    # "highest conflict confidence" stat. Everything else (CONFLICT, and the existing
+    # OVERLAP downgrade path) keeps its current blocking behavior unchanged.
+    genuine_conflicts = [c for c in conflicts if c.relation != Relation.REDUNDANT]
+    top_confidence = max((c.confidence for c in genuine_conflicts), default=0.0)
 
     # A template error or any conflict blocks issue of the GR.
     # A warning or an unresolvable citation only needs a human look.
-    if errors or conflicts:
+    if errors or genuine_conflicts:
         overall = "blocked"
     elif warnings or unresolved:
         overall = "needs_review"
@@ -979,7 +1002,7 @@ async def run_full_analysis(
             template_warning_count=warnings,
             reference_count=len(reference_hits),
             unresolved_reference_count=unresolved,
-            conflict_count=len(conflicts),
+            conflict_count=len(genuine_conflicts),
             highest_conflict_confidence=top_confidence,
             overall_status=overall,
         ),
