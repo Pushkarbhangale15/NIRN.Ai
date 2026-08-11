@@ -1147,10 +1147,15 @@ async def copilot_draft(
     examples_str = ""
     for idx, hit in enumerate(hits):
         examples_str += f"--- EXAMPLE GR {idx+1} ---\n" f"Department: {_dept_display(hit.department)}\n" f"Title: {hit.title}\n"
-        if hit.gr_number:
-            examples_str += f"GR Number: {hit.gr_number}\n"
-        if hit.issued_on:
-            examples_str += f"Date: {hit.issued_on}\n"
+        # OCR extraction sometimes fails to recover a source GR's number/date
+        # (see ocr_ingest/metadata.py) and stores it as null. Only surface
+        # GR Number/Date when BOTH are present, so this example is either
+        # fully citable or not citable at all -- never handed to the prompt
+        # as a partial reference for it to paper over with a placeholder.
+        if hit.gr_number and hit.issued_on:
+            examples_str += f"GR Number: {hit.gr_number}\nDate: {hit.issued_on}\n"
+        else:
+            examples_str += "Citation: not available -- use for style/subject context only, do not cite in the Read: list.\n"
         examples_str += f"Excerpt: {hit.snippet[:400]}\n\n"
 
     dept = payload.department if payload.department else (hits[0].department if hits else "General_Administration_Department")

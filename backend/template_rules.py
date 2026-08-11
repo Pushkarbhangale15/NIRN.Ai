@@ -428,6 +428,18 @@ _PLACEHOLDER_PATTERNS = [
     r"\[[^\]\n]{1,80}\]",  # any leftover bracketed placeholder, e.g. "[official name]"
 ]
 
+# Sanctioned by prompts.py's HALLUCINATION POLICY: the model is explicitly told to
+# emit these two tokens instead of fabricating a department name or citation it
+# genuinely doesn't have (e.g. a retrieved GR with OCR-failed metadata). These are
+# intentional, correct output -- not unrendered template artifacts -- so they must
+# never be flagged as leaks despite matching the generic bracket pattern above.
+_SANCTIONED_PLACEHOLDERS = {
+    "[Department name required]",
+    "[Reference required]",
+    "[विभागाचे नाव आवश्यक]",
+    "[संदर्भ आवश्यक]",
+}
+
 # Bare "Month"/"Year" only count as leaks when they appear where a real date
 # should be (immediately after the दिनांक:/Dated: label) — matching them
 # anywhere in the body would false-positive on ordinary prose.
@@ -446,6 +458,7 @@ def find_placeholder_leaks(text: str) -> List[str]:
     leaks: List[str] = []
     for pattern in _PLACEHOLDER_PATTERNS:
         leaks.extend(re.findall(pattern, text, re.IGNORECASE))
+    leaks = [leak for leak in leaks if leak not in _SANCTIONED_PLACEHOLDERS]
     date_leak = re.search(_DATE_LABEL_LEAK_PATTERN, text, re.IGNORECASE)
     if date_leak:
         leaks.append(date_leak.group(0).strip())
