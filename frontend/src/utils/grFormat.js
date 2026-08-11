@@ -3,7 +3,7 @@
  * for Tiptap rich text editor while preserving official government document layout.
  */
 
-export function convertGRToHTML(plainText, language = 'marathi') {
+export function convertGRToHTML(plainText, language = 'marathi', originalPrompt = '') {
   if (!plainText || typeof plainText !== 'string') {
     return '<p></p>';
   }
@@ -27,6 +27,11 @@ export function convertGRToHTML(plainText, language = 'marathi') {
 
   const lines = cleanText.trim().split('\n');
   const htmlParts = [];
+  
+  if (originalPrompt) {
+    htmlParts.push(`<p style="text-align: right; margin-bottom: 24px; font-size: 14px; white-space: pre-wrap;">${escapeHtml(originalPrompt)}</p>`);
+  }
+  
   let inHeaderSection = true;
 
   const knownHeadingsRegex = /^(वाचा:|प्रस्तावना:|शासन निर्णय:|शासन परिपत्रक:|शासन शुद्धिपत्रक:|प्रत,|संदर्भ:|टीप:|परिशिष्ट|READ:|PREAMBLE:|GOVERNMENT RESOLUTION:|ORDER:|COPY TO:|REFERENCE:|NOTE:)/i;
@@ -59,7 +64,7 @@ export function convertGRToHTML(plainText, language = 'marathi') {
     if (inHeaderSection && (knownHeadingsRegex.test(line) || line.includes('शासन निर्णय') || line.includes('GOVERNMENT RESOLUTION'))) {
       flushBodyBuffer();
       if (line.includes('शासन निर्णय') || line.includes('GOVERNMENT RESOLUTION')) {
-        htmlParts.push(`<h2 style="text-align: center;"><strong><u>${escapeHtml(line)}</u></strong></h2>`);
+        htmlParts.push(`<h2 style="text-align: center; margin-top: 24px; margin-bottom: 16px;"><strong>${escapeHtml(line)}</strong></h2>`);
         inHeaderSection = false;
         continue;
       }
@@ -69,21 +74,25 @@ export function convertGRToHTML(plainText, language = 'marathi') {
     // 1. Header Block Lines (Top portion of document)
     if (inHeaderSection && headerKeywordsRegex.test(line)) {
       flushBodyBuffer();
-      htmlParts.push(`<p style="text-align: center;"><strong>${escapeHtml(line)}</strong></p>`);
+      htmlParts.push(`<p style="text-align: center; margin-bottom: 4px;"><strong>${escapeHtml(line)}</strong></p>`);
       continue;
     }
 
     // 2. Section Headings (वाचा:, प्रस्तावना:, शासन निर्णय:, etc.)
     if (knownHeadingsRegex.test(line)) {
       flushBodyBuffer();
-      htmlParts.push(`<p style="margin-top: 16px; margin-bottom: 8px;"><strong><u>${escapeHtml(line)}</u></strong></p>`);
+      htmlParts.push(`<p style="margin-top: 24px; margin-bottom: 12px;"><strong>${escapeHtml(line)}</strong></p>`);
       continue;
     }
 
     // 3. Closing / Signatory lines
-    if (closingRegex.test(line) || (i > lines.length - 6 && (line.startsWith('(') || line.includes('सचिव') || line.includes('Secretary') || line.includes('कार्यासन') || line.includes('Officer')))) {
+    if (closingRegex.test(line) || (i > lines.length - 8 && (line.startsWith('(') || line.includes('सचिव') || line.includes('Secretary') || line.includes('कार्यासन') || line.includes('Officer')))) {
       flushBodyBuffer();
-      htmlParts.push(`<p style="text-align: right; margin-top: 12px; margin-bottom: 4px;"><strong>${escapeHtml(line)}</strong></p>`);
+      if (/(महाराष्ट्राचे राज्यपाल|Governor of Maharashtra|आदेशानुसार व नावाने|By order and in the name)/i.test(line)) {
+        htmlParts.push(`<p style="text-align: center; margin-bottom: 4px;"><strong>${escapeHtml(line)}</strong></p>`);
+      } else {
+        htmlParts.push(`<p style="text-align: right; margin-bottom: 4px;"><strong>${escapeHtml(line)}</strong></p>`);
+      }
       continue;
     }
 
@@ -93,7 +102,7 @@ export function convertGRToHTML(plainText, language = 'marathi') {
       const match = line.match(clauseRegex);
       const prefix = match ? match[0] : '';
       const rest = line.slice(prefix.length).trim();
-      htmlParts.push(`<p style="text-align: justify; margin-bottom: 8px;"><strong>${escapeHtml(prefix)}</strong> ${escapeHtml(rest)}</p>`);
+      htmlParts.push(`<p style="text-align: justify; margin-bottom: 12px; padding-left: 28px; text-indent: -28px;"><strong>${escapeHtml(prefix)}</strong> ${escapeHtml(rest)}</p>`);
       continue;
     }
 

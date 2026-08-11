@@ -14,6 +14,40 @@ import { convertGRToHTML } from '../../utils/grFormat.js';
 import { FontSize } from '../../utils/fontSizeExtension.js';
 import { generateGRDocumentPDF } from '../../utils/pdfExport.js';
 import { findClauseRange } from '../../utils/findClauseInDoc.js';
+import { Extension } from '@tiptap/core';
+
+const SpacingExtension = Extension.create({
+  name: 'spacing',
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['paragraph', 'heading'],
+        attributes: {
+          marginTop: {
+            default: null,
+            parseHTML: element => element.style.marginTop,
+            renderHTML: attributes => attributes.marginTop ? { style: `margin-top: ${attributes.marginTop}` } : {},
+          },
+          marginBottom: {
+            default: null,
+            parseHTML: element => element.style.marginBottom,
+            renderHTML: attributes => attributes.marginBottom ? { style: `margin-bottom: ${attributes.marginBottom}` } : {},
+          },
+          paddingLeft: {
+            default: null,
+            parseHTML: element => element.style.paddingLeft,
+            renderHTML: attributes => attributes.paddingLeft ? { style: `padding-left: ${attributes.paddingLeft}` } : {},
+          },
+          textIndent: {
+            default: null,
+            parseHTML: element => element.style.textIndent,
+            renderHTML: attributes => attributes.textIndent ? { style: `text-indent: ${attributes.textIndent}` } : {},
+          },
+        },
+      },
+    ]
+  },
+})
 
 const ESTIMATE_STORAGE_KEY = 'nirn_draft_gen_estimate_ms';
 const DEFAULT_ESTIMATE_MS = 45000;
@@ -294,6 +328,7 @@ export function TiptapToolbar({ editor }) {
 
 export default function DraftViewer({
   draft,
+  originalPrompt,
   loading,
   onSaveDraft,
   onSubmitForReview,
@@ -361,6 +396,7 @@ export default function DraftViewer({
   const editor = useEditor({
     extensions: [
       StarterKit,
+      SpacingExtension,
       Underline,
       TextAlign.configure({
         types: ['heading', 'paragraph'],
@@ -387,7 +423,7 @@ export default function DraftViewer({
     const currentDraftKey = `${draft.draft_id || draft.title || draft.body_text.slice(0, 30)}:${draft._rev || 0}`;
     if (loadedDraftIdRef.current !== currentDraftKey) {
       loadedDraftIdRef.current = currentDraftKey;
-      const formattedHtml = convertGRToHTML(draft.body_text, draft.language);
+      const formattedHtml = convertGRToHTML(draft.body_text, draft.language, originalPrompt);
       editor.commands.setContent(formattedHtml);
       savedHtmlRef.current = formattedHtml;
       setIsDirty(false);
