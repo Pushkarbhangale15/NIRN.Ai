@@ -24,7 +24,7 @@ import logging
 import re
 from datetime import date as date_type
 from html.parser import HTMLParser
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -36,6 +36,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import template_rules
 from db.base import get_session
 from db.models import Officer
 from db.repositories import drafts as drafts_repo
@@ -289,58 +290,38 @@ def _add_header_block(document: Document, *, department: str, gr_number: Optiona
     p_pr.append(p_borders)
 
 
-BRIEF_WORDS_PER_LINE = 4
-
-
-def _add_subject(document: Document, brief: Optional[str], is_marathi: bool) -> None:
+def _add_subject(document: Document, subject_line: Optional[str], is_marathi: bool) -> None:
     """
-    The officer's original drafting brief -- unlabeled, bold, right-
-    positioned, broken into groups of at most BRIEF_WORDS_PER_LINE words,
-    mirroring the TipTap editor/PDF export's brief block (see
-    findings/brief_topright_*.md). Sourced from the real brief text
-    (generated_drafts.brief), never the synthesized `title` field this
-    used to render as a labeled "Subject:"/"विषय:" line -- that field is
-    "Draft GR: " + the first 50 characters of the brief, not the brief
-    itself, and predates the brief-block work entirely.
-
-    No DOM-measurement workaround needed here, unlike the editor's own
-    fix for the same visual goal (see brief_topright_justify_english_fix_v2.md):
-    Word's own paragraph-level JUSTIFY, applied to a paragraph containing
-    forced line breaks, stretches EVERY line except the true last one to
-    fill the paragraph's available width. This is already known and
-    documented in this same file -- see _plain_text_to_paragraph_html's
-    docstring above, which describes this exact behavior as a bug to
-    guard against for body text ("stretching a five-word line to fill
-    the entire text width"). Here it's exactly the desired effect: Word's
-    own real layout engine computes genuinely equal-width lines using
-    its own real font metrics, not an estimate.
+    The AI-generated subject line -- unlabeled, bold, right-aligned,
+    ALWAYS a single line -- mirroring the TipTap editor/PDF export's
+    subject-line block (see findings/brief_topright_*.md for the retired
+    verbatim-brief mechanism this replaced, and
+    findings/redundancy_detection_relation_field.md-style task log for
+    the subject-line work itself). Already summarized and length-capped
+    server-side (backend/prompts.py's COPILOT_DRAFT + template_rules.py's
+    truncate_subject_line()) to fit this exact box, so unlike the old
+    verbatim brief text, no multi-line wrapping or JUSTIFY-stretch is
+    needed here -- a capped string fits one line by construction.
 
     left_indent narrows the paragraph and keeps its right edge at the
-    normal page margin (no right_indent set), so JUSTIFY's target width
-    is roughly the right half of the text column, matching the editor's
-    original right-positioned block -- rather than stretching lines
-    across the full page width, which plain JUSTIFY on an unindented
-    paragraph would otherwise do.
+    normal page margin (no right_indent set), so the box is roughly the
+    right half of the text column -- same position the old multi-line
+    block occupied, just no longer needing JUSTIFY to fill it, since
+    RIGHT alignment alone puts a single line flush against that same
+    right edge.
     """
-    if not brief or not brief.strip():
-        # No brief exists for OCR-uploaded drafts (routes.py stores
-        # brief=None for that path) -- nothing to render, matching the
-        # editor's own behaviour for the identical case (see
-        # brief_topright_display_implementation.md).
+    if not subject_line or not subject_line.strip():
+        # No subject line exists for OCR-uploaded drafts or any draft that
+        # somehow has neither an LLM-produced nor a fallback-derived one
+        # -- nothing to render, matching the editor's own behaviour for
+        # the identical case (see brief_topright_display_implementation.md).
         return
 
-    words = brief.strip().split()
-    word_groups = [words[i:i + BRIEF_WORDS_PER_LINE] for i in range(0, len(words), BRIEF_WORDS_PER_LINE)]
-
     p = document.add_paragraph()
-    p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     p.paragraph_format.left_indent = Inches(3.0)
-
-    for i, group in enumerate(word_groups):
-        if i > 0:
-            p.add_run().add_break()
-        run = p.add_run(" ".join(group))
-        _set_run_font(run, size_pt=12, bold=True)
+    run = p.add_run(subject_line.strip())
+    _set_run_font(run, size_pt=12, bold=True)
 
 
 def _add_references_section(document: Document, references, is_marathi: bool) -> None:
@@ -358,15 +339,75 @@ def _add_references_section(document: Document, references, is_marathi: bool) ->
         _set_run_font(run, size_pt=12)
 
 
-def _add_signature_block(document: Document, *, name: str, designation: str, is_marathi: bool) -> None:
+# Matches the closing benediction line in either script/wording variant —
+# used to find where the LLM's own inline signature block starts in
+# `content`, so it can be excised in favor of the single, correctly
+# right-aligned block _add_closing_and_signature_block renders instead.
+# See findings/signatory_block_audit.md — DOCX previously rendered this
+# block TWICE (once here, once inline from the LLM's own text at whatever
+# alignment _render_html_body happened to give it).
+_CLOSING_LINE_RE = re.compile(
+    r"महाराष्ट्राचे\s+राज्यपाल\s+यांच्या\s+(?:आदेशानुसार\s+व\s+नावाने|नावाने\s+व\s+आदेशानुसार)\.?"
+    r"|By\s+order\s+and\s+in\s+the\s+name\s+of\s+the\s+Governor\s+of\s+Maharashtra\.?",
+    re.IGNORECASE | re.UNICODE,
+)
+_COPY_TO_RE = re.compile(r"प्रत\s*,|Copy\s+to\s*:", re.IGNORECASE | re.UNICODE)
+_HTML_P_BLOCK_RE = re.compile(r"<p\b[^>]*>.*?</p>", re.DOTALL | re.IGNORECASE)
+
+
+def _split_off_signature(content: str) -> Tuple[str, str]:
+    """
+    Cuts the closing line + name + designation out of `content`, returning
+    (everything before the closing line, everything from the next प्रत/
+    Copy-to marker onward). If no closing line is found, returns
+    (content, "") unchanged. Handles both raw plain-text drafts and
+    Tiptap-saved HTML (operates on whole <p>...</p> blocks in that case,
+    so a mid-tag cut never reaches the HTML parser).
+    """
+    if _looks_like_html(content):
+        blocks = list(_HTML_P_BLOCK_RE.finditer(content))
+        closing_idx = next((i for i, m in enumerate(blocks) if _CLOSING_LINE_RE.search(m.group(0))), None)
+        if closing_idx is None:
+            return content, ""
+        after_idx = next(
+            (j for j in range(closing_idx + 1, len(blocks)) if _COPY_TO_RE.search(blocks[j].group(0))),
+            None,
+        )
+        before = content[: blocks[closing_idx].start()].rstrip()
+        after = content[blocks[after_idx].start():] if after_idx is not None else ""
+        return before, after
+
+    lines = content.split("\n")
+    closing_idx = next((i for i, line in enumerate(lines) if _CLOSING_LINE_RE.search(line)), None)
+    if closing_idx is None:
+        return content, ""
+    after_idx = next(
+        (j for j in range(closing_idx + 1, len(lines)) if _COPY_TO_RE.search(lines[j])),
+        None,
+    )
+    before = "\n".join(lines[:closing_idx]).rstrip()
+    after = "\n".join(lines[after_idx:]) if after_idx is not None else ""
+    return before, after
+
+
+def _add_closing_and_signature_block(document: Document, *, name: str, designation: str, is_marathi: bool) -> None:
     document.add_paragraph()  # spacer
+    closing_text = (
+        "महाराष्ट्राचे राज्यपाल यांच्या आदेशानुसार व नावाने."
+        if is_marathi
+        else "By order and in the name of the Governor of Maharashtra."
+    )
+    p0 = document.add_paragraph()
+    p0.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    _add_centered_run(p0, closing_text, size_pt=12, bold=True)
+
     p1 = document.add_paragraph()
     p1.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     _add_centered_run(p1, f"({name})", size_pt=12, bold=True)
 
     p2 = document.add_paragraph()
     p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    _add_centered_run(p2, designation or ("शासकीय अधिकारी" if is_marathi else "Government Officer"), size_pt=12)
+    _add_centered_run(p2, designation, size_pt=12)
 
     p3 = document.add_paragraph()
     p3.alignment = WD_ALIGN_PARAGRAPH.RIGHT
@@ -400,7 +441,7 @@ def _add_page_numbers(document: Document) -> None:
 
 def generate_gr_docx(
     *,
-    brief: Optional[str],
+    subject_line: Optional[str],
     department: str,
     gr_number: Optional[str],
     issue_date: date_type,
@@ -422,14 +463,10 @@ def generate_gr_docx(
 
     _configure_fallback_style(document)
 
-    # Brief block goes FIRST -- above the masthead, at the very top of
-    # the document, matching where it sits in the TipTap editor and PDF
-    # export (see findings/brief_topright_display_implementation.md).
-    # The old _add_subject() call used to sit after _add_header_block(),
-    # which was correct for a labeled "Subject:" line following the
-    # masthead, but is the wrong position now that this renders the same
-    # above-the-masthead block the editor/PDF use.
-    _add_subject(document, brief, is_marathi)
+    # Subject-line block goes FIRST -- above the masthead, at the very
+    # top of the document, matching where it sits in the TipTap editor
+    # and PDF export (see findings/brief_topright_display_implementation.md).
+    _add_subject(document, subject_line, is_marathi)
     _add_header_block(
         document,
         department=department,
@@ -438,8 +475,18 @@ def generate_gr_docx(
         is_marathi=is_marathi,
     )
     _add_references_section(document, references, is_marathi)
-    _render_html_body(document, content_html)
-    _add_signature_block(document, name=officer_name, designation=officer_designation, is_marathi=is_marathi)
+
+    before, after = _split_off_signature(content_html)
+    _render_html_body(document, before)
+    _add_closing_and_signature_block(
+        document,
+        name=officer_name,
+        designation=template_rules.resolve_designation(officer_designation, is_marathi),
+        is_marathi=is_marathi,
+    )
+    if after:
+        _render_html_body(document, after)
+
     _add_page_numbers(document)
 
     buffer = io.BytesIO()
@@ -478,7 +525,7 @@ async def export_docx(
 
     try:
         docx_bytes = generate_gr_docx(
-            brief=row.brief,
+            subject_line=row.subject_line,
             department=row.department,
             gr_number=row.gr_number,
             issue_date=row.created_at.date(),

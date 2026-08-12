@@ -226,6 +226,7 @@ class DraftGenerateResponse(BaseModel):
     title: str
     department: str
     body_text: str
+    subject_line: Optional[str] = None
     references: List[CorpusHit] = []
     gr_number: Optional[str] = None
     language: Optional[str] = None
@@ -436,6 +437,7 @@ class GeneratedDraftDetail(BaseModel):
     content: str
     content_plain: Optional[str] = None
     brief: Optional[str] = None
+    subject_line: Optional[str] = None
     drafted_by: uuid.UUID
     drafted_by_name: Optional[str] = None
     created_at: datetime

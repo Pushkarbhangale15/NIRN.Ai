@@ -110,6 +110,7 @@ async def create_draft_with_analysis(
     content_plain: Optional[str],
     department: str,
     brief: Optional[str],
+    subject_line: Optional[str] = None,
     conflicts: Sequence[dict] = (),
     references: Sequence[dict] = (),
 ) -> GeneratedDraft:
@@ -130,6 +131,7 @@ async def create_draft_with_analysis(
         content_plain=content_plain,
         department=department,
         brief=brief,
+        subject_line=subject_line,
         gr_number=gr_number,
         status=DraftStatus.DRAFT,
     )

@@ -483,6 +483,8 @@ export default function History() {
         // draftResult before. null for OCR-uploaded drafts (no officer
         // prompt exists for those), which is correct, not a bug.
         brief: detail.brief,
+        // What DraftViewer's top-right box actually renders now.
+        subject_line: detail.subject_line,
       };
       setDraftResult(fullDraftObj);
       setAnalysisReport({

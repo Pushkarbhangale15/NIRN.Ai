@@ -177,6 +177,12 @@ class GeneratedDraft(Base):
     content_plain: Mapped[str | None] = mapped_column(Text, nullable=True)
     department: Mapped[str] = mapped_column(String(160), nullable=False)
     brief: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # AI-generated, deterministically length-capped summary of `brief`, shown
+    # in the fixed top-right box across editor/PDF/DOCX (replaces the old
+    # verbatim-brief block -- see template_rules.py's truncate_subject_line()
+    # and prompts.py's COPILOT_DRAFT). Short String column, not Text: this is
+    # capped to ~36 chars by construction, never a long value.
+    subject_line: Mapped[str | None] = mapped_column(String(80), nullable=True)
     gr_number: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     status: Mapped[DraftStatus] = mapped_column(
         _pg_enum(DraftStatus, "draft_status"), nullable=False, default=DraftStatus.DRAFT, index=True

@@ -140,6 +140,8 @@ function ReviewingOfficerView() {
         status: detail.status,
         returned_reason: detail.returned_reason,
         brief: detail.brief,
+        // What DraftViewer's top-right box actually renders now.
+        subject_line: detail.subject_line,
         // Not part of DraftViewer's own shape -- carried through only
         // for this page's own "reviewing X's draft" banner text below.
         drafted_by_name: detail.drafted_by_name,

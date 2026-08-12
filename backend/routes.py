@@ -139,6 +139,7 @@ def _to_detail_schema(row) -> GeneratedDraftDetail:
         content=row.content,
         content_plain=row.content_plain,
         brief=row.brief,
+        subject_line=row.subject_line,
         drafted_by=row.drafted_by,
         drafted_by_name=row.officer.name if row.officer is not None else None,
         created_at=row.created_at,
@@ -1201,11 +1202,13 @@ async def copilot_draft(
         f"- Language: {payload.language}\n"
         f"- Generation Date: {date_str}\n"
         f"- Signing Officer Name: {officer.name}\n"
-        f"- Signing Officer Designation: {officer.designation or 'Under Secretary to Government'}\n"
+        f"- Signing Officer Designation: "
+        f"{template_rules.resolve_designation(officer.designation, payload.language.lower() == 'marathi')}\n"
         f"- Official Standard Phrases:\n{phrase_guidelines}\n\n"
         f"- Retrieved Context:\n{examples_str}"
     )
-    body_text = template_rules.strip_llm_formatting_artifacts(llm.call_model(system_prompt, user_msg))
+    raw = template_rules.strip_llm_formatting_artifacts(llm.call_model(system_prompt, user_msg))
+    subject_line_raw, body_text = template_rules.extract_subject_line(raw)
 
     leaks = template_rules.find_placeholder_leaks(body_text)
     if leaks:
@@ -1216,7 +1219,8 @@ async def copilot_draft(
             f"unfilled: {', '.join(leaks)}. Regenerate the full document with every "
             f"placeholder substituted by a real value."
         )
-        body_text = template_rules.strip_llm_formatting_artifacts(llm.call_model(system_prompt, retry_msg))
+        raw = template_rules.strip_llm_formatting_artifacts(llm.call_model(system_prompt, retry_msg))
+        subject_line_raw, body_text = template_rules.extract_subject_line(raw)
         leaks = template_rules.find_placeholder_leaks(body_text)
         if leaks:
             logger.error("Draft still contains unrendered placeholders after retry: %s", leaks)
@@ -1224,6 +1228,18 @@ async def copilot_draft(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Draft generation failed validation: unresolved placeholders in output.",
             )
+
+    # Deterministic truncation backstop -- runs regardless of what the model
+    # returned for subject_line_raw, so the fixed top-right box can never
+    # overflow. Fallback (missing/empty subject_line_raw) reuses the same
+    # operative-clause extraction conflict detection already relies on,
+    # rather than reimplementing clause-splitting a second time here.
+    from conflict_detection import _extract_operative_clauses
+    clauses = _extract_operative_clauses(body_text)
+    fallback_text = clauses[0] if clauses else body_text[:100]
+    subject_line = template_rules.truncate_subject_line(
+        subject_line_raw, payload.language, fallback_text=fallback_text
+    )
 
     title = f"Draft GR: {payload.prompt[:50]}"
 
@@ -1239,6 +1255,7 @@ async def copilot_draft(
             content_plain=body_text,
             department=dept,
             brief=payload.prompt,
+            subject_line=subject_line,
         )
     except SQLAlchemyError:
         logger.exception("Database error persisting generated draft")
@@ -1249,6 +1266,7 @@ async def copilot_draft(
         title=draft.title,
         department=draft.department,
         body_text=draft.content,
+        subject_line=draft.subject_line,
         references=hits,
         gr_number=draft.gr_number,
         language=draft.language.value if hasattr(draft.language, "value") else draft.language,

@@ -615,7 +615,24 @@ export async function generateGRDocumentPDF(draft, bodyHtml) {
       margin: [25.4, 31.75, 25.4, 25.4], // [top, left, bottom, right] mm — matches export_docx.py
       filename,
       image: { type: "jpeg", quality: 0.98 },
-      html2canvas: { scale: 2, useCORS: true, backgroundColor: "#ffffff" },
+      // windowWidth/width: without these, html2canvas falls back to sizing
+      // its internal capture window from the browser's own current
+      // viewport rather than this container's actual 720px design width
+      // (GR_DOC_STYLES). Confirmed by direct testing (render + measure,
+      // not assumed): with the fallback, ANY element whose right edge
+      // sits flush against the container's true right boundary --
+      // text-align:right, margin-left:auto, or flex justify-content:
+      // flex-end all reproduced it identically -- gets silently clipped
+      // partway through, while the exact same element with text-align:
+      // left or center renders completely. Left/center-aligned content
+      // (the masthead, body clauses) has natural slack on the right that
+      // absorbs the mismatch invisibly, which is why this was never
+      // noticed before the right-aligned subject-line box was added.
+      // Fixed here at the html2canvas capture-window level rather than
+      // by padding the subject-line box away from the true right edge,
+      // which would waste box width and no longer sit flush with
+      // export_docx.py's genuinely flush-right rendering of the same box.
+      html2canvas: { scale: 2, useCORS: true, backgroundColor: "#ffffff", windowWidth: 800, width: 720 },
       jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
       pagebreak: { mode: ["css", "legacy"] },
     })

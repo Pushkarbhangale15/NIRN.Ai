@@ -40,10 +40,10 @@ export function DraftProvider({ children }) {
 
     try {
       const res = await api.copilotDraft(prompt, language.toLowerCase(), department);
-      // DraftGenerateResponse doesn't carry the brief back from the server --
-      // attach it here, at the one moment `prompt` is unambiguously the text
-      // that produced THIS draft, so DraftViewer's top-right brief block has
-      // it immediately without waiting on a reload/re-fetch.
+      // res already carries subject_line (what DraftViewer's top-right box
+      // actually renders now) directly from DraftGenerateResponse. brief is
+      // attached here too, at the one moment `prompt` is unambiguously the
+      // text that produced THIS draft, for anything else that still reads it.
       setDraftResult({ ...res, brief: prompt });
       setCurrentStage(2);
 
