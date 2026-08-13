@@ -569,19 +569,9 @@ const GR_DOC_STYLES = `
     font-weight: bold;
     margin-top: 12px;
     margin-bottom: 10px;
-    page-break-after: avoid;
   }
-  .nirn-gr-doc p { 
-    margin-bottom: 8px; 
-    page-break-inside: avoid;
-  }
-  .nirn-gr-doc div {
-    page-break-inside: avoid;
-  }
-  .nirn-gr-doc ol, .nirn-gr-doc ul { 
-    padding-left: 28px; 
-    margin-bottom: 12px; 
-  }
+  .nirn-gr-doc p { margin-bottom: 8px; }
+  .nirn-gr-doc ol, .nirn-gr-doc ul { padding-left: 28px; margin-bottom: 12px; }
   .nirn-gr-doc strong, .nirn-gr-doc b { font-weight: 700; }
   .nirn-gr-doc u { text-decoration: underline; }
 `;

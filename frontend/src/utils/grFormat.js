@@ -8,24 +8,13 @@ export function convertGRToHTML(plainText, language = 'marathi') {
     return '<p></p>';
   }
 
-  let cleanText = plainText;
   const trimmed = plainText.trim();
-  
+  // If already formatted HTML, return as-is
   if (trimmed.startsWith('<p') || trimmed.startsWith('<div') || trimmed.startsWith('<h') || trimmed.startsWith('<table')) {
-    // If it has styling, alignment or structural elements like tables, preserve it
-    if (trimmed.includes('text-align:') || trimmed.includes('align=') || trimmed.includes('<table') || trimmed.includes('class=')) {
-      return plainText;
-    }
-    // Otherwise, it is just basic unaligned HTML. Convert paragraph tags to newlines and strip HTML tags to recover raw text
-    cleanText = plainText
-      .replace(/<\/p>/g, '\n')
-      .replace(/<\/div>/g, '\n')
-      .replace(/<\/h[1-6]>/g, '\n')
-      .replace(/<br\s*\/?>/g, '\n')
-      .replace(/<\/?[^>]+(>|$)/g, '');
+    return plainText;
   }
 
-  const lines = cleanText.trim().split('\n');
+  const lines = trimmed.split('\n');
   const htmlParts = [];
   let inHeaderSection = true;
 
@@ -68,7 +57,7 @@ export function convertGRToHTML(plainText, language = 'marathi') {
     if (inHeaderSection && (knownHeadingsRegex.test(line) || line.includes('शासन निर्णय') || line.includes('GOVERNMENT RESOLUTION'))) {
       flushBodyBuffer();
       if (line.includes('शासन निर्णय') || line.includes('GOVERNMENT RESOLUTION')) {
-        htmlParts.push(`<h2 style="text-align: center; margin-top: 24px; margin-bottom: 16px;"><strong>${escapeHtml(line)}</strong></h2>`);
+        htmlParts.push(`<h2 style="text-align: center;"><strong><u>${escapeHtml(line)}</u></strong></h2>`);
         inHeaderSection = false;
         continue;
       }
@@ -78,7 +67,7 @@ export function convertGRToHTML(plainText, language = 'marathi') {
     // 1. Header Block Lines (Top portion of document)
     if (inHeaderSection && headerKeywordsRegex.test(line)) {
       flushBodyBuffer();
-      htmlParts.push(`<p style="text-align: center; margin-bottom: 4px;"><strong>${escapeHtml(line)}</strong></p>`);
+      htmlParts.push(`<p style="text-align: center;"><strong>${escapeHtml(line)}</strong></p>`);
       continue;
     }
 
@@ -97,11 +86,7 @@ export function convertGRToHTML(plainText, language = 'marathi') {
     }
     if (inSignatoryBlock) {
       flushBodyBuffer();
-      if (/(महाराष्ट्राचे राज्यपाल|Governor of Maharashtra|आदेशानुसार व नावाने|By order and in the name)/i.test(line)) {
-        htmlParts.push(`<p style="text-align: center; margin-bottom: 4px;"><strong>${escapeHtml(line)}</strong></p>`);
-      } else {
-        htmlParts.push(`<p style="text-align: right; margin-bottom: 4px;"><strong>${escapeHtml(line)}</strong></p>`);
-      }
+      htmlParts.push(`<p style="text-align: right; margin-top: 12px; margin-bottom: 4px;"><strong>${escapeHtml(line)}</strong></p>`);
       continue;
     }
 
@@ -111,7 +96,7 @@ export function convertGRToHTML(plainText, language = 'marathi') {
       const match = line.match(clauseRegex);
       const prefix = match ? match[0] : '';
       const rest = line.slice(prefix.length).trim();
-      htmlParts.push(`<p style="text-align: justify; margin-bottom: 12px; padding-left: 28px; text-indent: -28px;"><strong>${escapeHtml(prefix)}</strong> ${escapeHtml(rest)}</p>`);
+      htmlParts.push(`<p style="text-align: justify; margin-bottom: 8px;"><strong>${escapeHtml(prefix)}</strong> ${escapeHtml(rest)}</p>`);
       continue;
     }
 

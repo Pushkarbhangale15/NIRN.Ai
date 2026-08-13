@@ -110,12 +110,12 @@ export default function Draft() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [analysisReport]);
   const normDraft = (draftResult?.department || department || "").toLowerCase().replace(/_/g, " ").trim();
-
+  
   const ownDeptConflicts = allConflicts.filter(c => {
     const normExist = (c.existing_department || "").toLowerCase().replace(/_/g, " ").trim();
     return normDraft && normExist && normDraft === normExist;
   });
-
+  
   const crossDeptConflicts = allConflicts.filter(c => {
     const normExist = (c.existing_department || "").toLowerCase().replace(/_/g, " ").trim();
     return normDraft && normExist && normDraft !== normExist;
@@ -296,7 +296,7 @@ export default function Draft() {
 
           {/* 3. 2-Column Side-by-Side Workspace */}
           <div className="draft-workspace-two-col">
-
+            
             {/* Left Column: Official Document Viewer */}
             <div>
               {error && (
