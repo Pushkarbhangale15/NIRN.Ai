@@ -139,6 +139,7 @@ def _to_detail_schema(row) -> GeneratedDraftDetail:
         content=row.content,
         content_plain=row.content_plain,
         brief=row.brief,
+        subject_line=row.subject_line,
         drafted_by=row.drafted_by,
         drafted_by_name=row.officer.name if row.officer is not None else None,
         created_at=row.created_at,
@@ -181,6 +182,9 @@ def _severity_to_db(sev: Optional[str]) -> str:
     return s if s in ("low", "medium", "high") else "medium"
 
 
+_RELATION_BY_DB_VALUE = {r.value: r for r in Relation}
+
+
 def _conflict_hit_to_dict(c: ConflictHit) -> dict:
     return {
         "source_of_conflict": c.existing_department or c.existing_gr_title or "Unknown",
@@ -188,9 +192,12 @@ def _conflict_hit_to_dict(c: ConflictHit) -> dict:
         "draft_excerpt": c.draft_clause,
         "conflicting_gr_id": c.existing_gr_id,
         "source_gr_title": c.existing_gr_title,
+        "source_gr_date": c.existing_gr_date,
         "severity": _severity_to_db(c.severity),
         "justification": c.justification,
         "detected_by": "llm_verifier",
+        "relation": c.relation.value if hasattr(c.relation, "value") else c.relation,
+        "recommendation": c.recommendation,
     }
 
 
@@ -200,7 +207,12 @@ def _conflict_row_to_hit(row) -> "ConflictHit":
     fresh detection pass (resolved, or still-open but not reproduced by the
     current run) — confidence/category/source_url aren't columns on
     DraftConflict, so those are fixed constants here, unlike the richer
-    per-item values a freshly detected ConflictReportItem carries."""
+    per-item values a freshly detected ConflictReportItem carries.
+
+    relation/recommendation read the real persisted values (added alongside
+    "redundant" support) -- rows written before that migration have NULL in
+    both columns, so this falls back to OVERLAP/None for them, matching the
+    previous hardcoded behavior exactly for old data."""
     return ConflictHit(
         conflict_id=row.conflict_id,
         draft_clause=row.draft_excerpt or "",
@@ -208,9 +220,11 @@ def _conflict_row_to_hit(row) -> "ConflictHit":
         existing_gr_title=row.source_gr_title or "",
         existing_department=row.source_of_conflict or "",
         existing_clause=row.conflicting_text or "",
-        relation=Relation.OVERLAP,
+        existing_gr_date=row.source_gr_date.isoformat() if row.source_gr_date else None,
+        relation=_RELATION_BY_DB_VALUE.get(row.relation, Relation.OVERLAP),
         confidence=1.0,
         justification=row.justification,
+        recommendation=row.recommendation,
         source_url=None,
         conflict_type="Policy Conflict",
         severity=row.severity.value if hasattr(row.severity, "value") else row.severity,
@@ -850,9 +864,12 @@ async def run_conflict_detection(
                         "draft_excerpt": item.draft_clause,
                         "conflicting_gr_id": item.existing_gr_id,
                         "source_gr_title": item.existing_gr_title,
+                        "source_gr_date": item.existing_gr_date,
                         "severity": _to_db_severity(item.severity),
                         "justification": item.reason,
                         "detected_by": "llm_verifier",
+                        "relation": item.relation,
+                        "recommendation": item.recommendation,
                     }
                     for item in to_insert_items
                 ],
@@ -871,9 +888,11 @@ async def run_conflict_detection(
             existing_gr_title=item.existing_gr_title,
             existing_department=item.existing_department,
             existing_clause=item.matched_clause,
-            relation=Relation.OVERLAP if item.relation == "overlap" else Relation.CONFLICT,
+            existing_gr_date=item.existing_gr_date,
+            relation=_RELATION_BY_DB_VALUE.get(item.relation, Relation.CONFLICT),
             confidence=item.confidence,
             justification=item.reason,
+            recommendation=item.recommendation,
             source_url=item.source_url,
             conflict_type=item.category,
             severity=item.severity,
@@ -960,11 +979,16 @@ async def run_full_analysis(
     errors = sum(1 for i in template_issues if i.severity == Severity.ERROR)
     warnings = sum(1 for i in template_issues if i.severity == Severity.WARNING)
     unresolved = sum(1 for r in reference_hits if not r.found_in_corpus)
-    top_confidence = max((c.confidence for c in conflicts), default=0.0)
+    # relation=="redundant" is a surfaced warning, not a conflict -- it must not block
+    # issuance, count toward the Active Conflicts badge, or drive the summary's
+    # "highest conflict confidence" stat. Everything else (CONFLICT, and the existing
+    # OVERLAP downgrade path) keeps its current blocking behavior unchanged.
+    genuine_conflicts = [c for c in conflicts if c.relation != Relation.REDUNDANT]
+    top_confidence = max((c.confidence for c in genuine_conflicts), default=0.0)
 
     # A template error or any conflict blocks issue of the GR.
     # A warning or an unresolvable citation only needs a human look.
-    if errors or conflicts:
+    if errors or genuine_conflicts:
         overall = "blocked"
     elif warnings or unresolved:
         overall = "needs_review"
@@ -979,7 +1003,7 @@ async def run_full_analysis(
             template_warning_count=warnings,
             reference_count=len(reference_hits),
             unresolved_reference_count=unresolved,
-            conflict_count=len(conflicts),
+            conflict_count=len(genuine_conflicts),
             highest_conflict_confidence=top_confidence,
             overall_status=overall,
         ),
@@ -1161,10 +1185,15 @@ async def copilot_draft(
     examples_str = ""
     for idx, hit in enumerate(hits):
         examples_str += f"--- EXAMPLE GR {idx+1} ---\n" f"Department: {_dept_display(hit.department)}\n" f"Title: {hit.title}\n"
-        if hit.gr_number:
-            examples_str += f"GR Number: {hit.gr_number}\n"
-        if hit.issued_on:
-            examples_str += f"Date: {hit.issued_on}\n"
+        # OCR extraction sometimes fails to recover a source GR's number/date
+        # (see ocr_ingest/metadata.py) and stores it as null. Only surface
+        # GR Number/Date when BOTH are present, so this example is either
+        # fully citable or not citable at all -- never handed to the prompt
+        # as a partial reference for it to paper over with a placeholder.
+        if hit.gr_number and hit.issued_on:
+            examples_str += f"GR Number: {hit.gr_number}\nDate: {hit.issued_on}\n"
+        else:
+            examples_str += "Citation: not available -- use for style/subject context only, do not cite in the Read: list.\n"
         examples_str += f"Excerpt: {hit.snippet[:400]}\n\n"
 
     dept = payload.department if payload.department else (hits[0].department if hits else "General_Administration_Department")
@@ -1186,10 +1215,14 @@ async def copilot_draft(
         f"- Issuing Department: {dept_display}\n"
         f"- Language: {payload.language}\n"
         f"- Generation Date: {date_str}\n"
+        f"- Signing Officer Name: {officer.name}\n"
+        f"- Signing Officer Designation: "
+        f"{template_rules.resolve_designation(officer.designation, payload.language.lower() == 'marathi')}\n"
         f"- Official Standard Phrases:\n{phrase_guidelines}\n\n"
         f"- Retrieved Context:\n{examples_str}"
     )
-    body_text = template_rules.strip_llm_formatting_artifacts(llm.call_model(system_prompt, user_msg))
+    raw = template_rules.strip_llm_formatting_artifacts(llm.call_model(system_prompt, user_msg))
+    subject_line_raw, body_text = template_rules.extract_subject_line(raw)
 
     leaks = template_rules.find_placeholder_leaks(body_text)
     if leaks:
@@ -1200,7 +1233,8 @@ async def copilot_draft(
             f"unfilled: {', '.join(leaks)}. Regenerate the full document with every "
             f"placeholder substituted by a real value."
         )
-        body_text = template_rules.strip_llm_formatting_artifacts(llm.call_model(system_prompt, retry_msg))
+        raw = template_rules.strip_llm_formatting_artifacts(llm.call_model(system_prompt, retry_msg))
+        subject_line_raw, body_text = template_rules.extract_subject_line(raw)
         leaks = template_rules.find_placeholder_leaks(body_text)
         if leaks:
             logger.error("Draft still contains unrendered placeholders after retry: %s", leaks)
@@ -1208,6 +1242,18 @@ async def copilot_draft(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Draft generation failed validation: unresolved placeholders in output.",
             )
+
+    # Deterministic truncation backstop -- runs regardless of what the model
+    # returned for subject_line_raw, so the fixed top-right box can never
+    # overflow. Fallback (missing/empty subject_line_raw) reuses the same
+    # operative-clause extraction conflict detection already relies on,
+    # rather than reimplementing clause-splitting a second time here.
+    from conflict_detection import _extract_operative_clauses
+    clauses = _extract_operative_clauses(body_text)
+    fallback_text = clauses[0] if clauses else body_text[:100]
+    subject_line = template_rules.truncate_subject_line(
+        subject_line_raw, payload.language, fallback_text=fallback_text
+    )
 
     title = f"Draft GR: {payload.prompt[:50]}"
 
@@ -1223,6 +1269,7 @@ async def copilot_draft(
             content_plain=body_text,
             department=dept,
             brief=payload.prompt,
+            subject_line=subject_line,
         )
     except SQLAlchemyError:
         logger.exception("Database error persisting generated draft")
@@ -1233,6 +1280,7 @@ async def copilot_draft(
         title=draft.title,
         department=draft.department,
         body_text=draft.content,
+        subject_line=draft.subject_line,
         references=hits,
         gr_number=draft.gr_number,
         language=draft.language.value if hasattr(draft.language, "value") else draft.language,

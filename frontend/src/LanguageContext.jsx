@@ -194,7 +194,7 @@ const translations = {
     home_title_2: "for Governance",
     home_title_line1: "NIRN.Ai for",
     home_title_line2: "GOVERNANCE",
-    home_gr_lookup_label: "Look up by GR ID",
+    home_gr_lookup_label: "Look up by unique code",
     home_gr_lookup_tooltip: "Enter a GR ID to look up a specific resolution directly.",
     home_stat_num: "98,950+",
     home_stat_label: "Government Resolutions",

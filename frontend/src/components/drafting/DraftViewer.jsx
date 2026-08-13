@@ -10,11 +10,12 @@ import Highlight from '@tiptap/extension-highlight';
 
 import { useLanguage } from '../../LanguageContext.jsx';
 import { api } from '../../api.js';
-import { convertGRToHTML } from '../../utils/grFormat.js';
+import { convertGRToHTML, escapeHtml } from '../../utils/grFormat.js';
 import { FontSize } from '../../utils/fontSizeExtension.js';
 import { generateGRDocumentPDF } from '../../utils/pdfExport.js';
 import { findClauseRange } from '../../utils/findClauseInDoc.js';
 import { Extension } from '@tiptap/core';
+import { downloadFile } from '../../utils/downloadFile.js';
 
 const SpacingExtension = Extension.create({
   name: 'spacing',
@@ -64,6 +65,22 @@ const formatDepartmentName = (value) => {
     .split(' ')
     .map((word) => (word ? word[0].toUpperCase() + word.slice(1).toLowerCase() : word))
     .join(' ');
+};
+
+// The AI-generated subject line summarizing the officer's original brief,
+// shown as an unlabeled, bold, right-aligned single line above the
+// masthead -- the same visual slot the verbatim brief block used to
+// occupy (see findings/brief_topright_*.md for that retired mechanism).
+// Already summarized and length-capped server-side to a hard character
+// ceiling per language (see backend/prompts.py's COPILOT_DRAFT "SUBJECT
+// LINE" section and template_rules.py's truncate_subject_line() -- the
+// caps were measured against this exact box's real font metrics, not
+// guessed), so unlike the old verbatim brief text this needs no
+// client-side measurement, wrapping, or word-spacing justification at
+// all: a capped string always fits one line by construction.
+const buildSubjectLineHtml = (subjectLine) => {
+  if (!subjectLine || !subjectLine.trim()) return '';
+  return `<p style="text-align: right; margin-bottom: 0;"><strong>${escapeHtml(subjectLine.trim())}</strong></p>`;
 };
 
 export const IconSave = () => (
@@ -328,13 +345,24 @@ export function TiptapToolbar({ editor }) {
 
 export default function DraftViewer({
   draft,
-  originalPrompt,
   loading,
   onSaveDraft,
   onSubmitForReview,
   highlightTarget,
   onMarkResolved,
-  onCancelManualEdit
+  onCancelManualEdit,
+  // Lets other pages that show this same editor for a different workflow
+  // (e.g. Approval.jsx's Reviewing Officer view — see
+  // findings/brief_topright_approval_consistency_fix.md) reuse the exact
+  // same editor/toolbar/brief-block instead of duplicating it: extraActions
+  // renders additional buttons alongside Print/Copy/Export (e.g. "Forward
+  // Unchanged"/"Forward with Edits"), and onEditorReady/onDirtyChange
+  // expose what those pages' own workflow actions need (the live editor
+  // instance, and whether it's been edited) without this component having
+  // to know anything about their specific workflow.
+  extraActions,
+  onEditorReady,
+  onDirtyChange,
 }) {
   const { t, siteLanguage } = useLanguage();
   const isMr = siteLanguage === 'mr';
@@ -354,8 +382,6 @@ export default function DraftViewer({
   // is in flight, to prevent double-clicks.
   const [exporting, setExporting] = useState(null); // null | 'pdf' | 'docx'
   const [exportError, setExportError] = useState('');
-  const [lockExport, setLockExport] = useState(false);
-  const [exportPassword, setExportPassword] = useState(null);
 
   // Track draft ID to prevent overwriting user edits on parent state updates
   const loadedDraftIdRef = useRef(null);
@@ -368,8 +394,17 @@ export default function DraftViewer({
   const startRef = useRef(null);
   const estimateMsRef = useRef(DEFAULT_ESTIMATE_MS);
 
+  // Tracks the same "still generating the draft itself" window as the
+  // spinner gate below (loading && !draft?.body_text), not the full
+  // loading duration -- loading alone spans generation + background
+  // analysis, and timing/saving an estimate against that whole span would
+  // inflate every future "estimated wait" with however long analysis
+  // happened to take, even though this estimate is only ever shown during
+  // the draft-generation phase.
+  const isGeneratingDraft = loading && !draft?.body_text;
+
   useEffect(() => {
-    if (loading) {
+    if (isGeneratingDraft) {
       startRef.current = Date.now();
       setElapsedMs(0);
       try {
@@ -391,7 +426,7 @@ export default function DraftViewer({
       startRef.current = null;
       try { localStorage.setItem(ESTIMATE_STORAGE_KEY, String(duration)); } catch { /* ignore */ }
     }
-  }, [loading]);
+  }, [isGeneratingDraft]);
 
   const editor = useEditor({
     extensions: [
@@ -413,6 +448,19 @@ export default function DraftViewer({
     },
   });
 
+  // Expose the live editor instance and dirty state to the parent page,
+  // for pages that need their own workflow actions (e.g. Approval.jsx's
+  // "Forward with Edits", which needs editor.getHTML()/getText() and
+  // whether anything actually changed) without duplicating this whole
+  // component to get at them.
+  useEffect(() => {
+    onEditorReady?.(editor);
+  }, [editor, onEditorReady]);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
   // Only load initial document content when a NEW draft is passed in
   useEffect(() => {
     if (!editor || !draft?.body_text) return;
@@ -423,7 +471,7 @@ export default function DraftViewer({
     const currentDraftKey = `${draft.draft_id || draft.title || draft.body_text.slice(0, 30)}:${draft._rev || 0}`;
     if (loadedDraftIdRef.current !== currentDraftKey) {
       loadedDraftIdRef.current = currentDraftKey;
-      const formattedHtml = convertGRToHTML(draft.body_text, draft.language, originalPrompt);
+      const formattedHtml = buildSubjectLineHtml(draft.subject_line) + convertGRToHTML(draft.body_text, draft.language);
       editor.commands.setContent(formattedHtml);
       savedHtmlRef.current = formattedHtml;
       setIsDirty(false);
@@ -571,22 +619,10 @@ export default function DraftViewer({
   const handleExportPdf = async () => {
     if (!editor || exporting) return;
     setExportError('');
-    setExportPassword(null);
     setExporting('pdf');
     try {
-      if (lockExport && draft?.draft_id) {
-        const { blob: rawBlob } = await generateGRDocumentPDF(draft, editor.getHTML(), { asBlob: true });
-        const { blob, filename, password } = await api.protectPdf(draft.draft_id, rawBlob);
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        a.click();
-        URL.revokeObjectURL(url);
-        if (password) setExportPassword(password);
-      } else {
-        await generateGRDocumentPDF(draft, editor.getHTML());
-      }
+      const { blob, filename } = await generateGRDocumentPDF(draft, editor.getHTML());
+      downloadFile(blob, filename);
     } catch (err) {
       console.error('PDF export error:', err);
       setExportError(err.message || t('export_error'));
@@ -598,17 +634,10 @@ export default function DraftViewer({
   const handleExportDocx = async () => {
     if (!draft?.draft_id || exporting) return;
     setExportError('');
-    setExportPassword(null);
     setExporting('docx');
     try {
-      const { blob, filename, password } = await api.exportDocx(draft.draft_id, { protect: lockExport });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
-      if (lockExport && password) setExportPassword(password);
+      const { blob, filename } = await api.exportDocx(draft.draft_id);
+      downloadFile(blob, filename);
     } catch (err) {
       console.error('DOCX export error:', err);
       setExportError(err.message || t('export_error'));
@@ -619,7 +648,18 @@ export default function DraftViewer({
 
   const isMarathi = draft?.language?.toLowerCase().includes('marathi') || draft?.language === 'mr';
 
-  if (loading) {
+  // isGeneratingDraft (declared above) is loading && !draft?.body_text, not
+  // loading alone: `loading` spans the WHOLE generate+analyze flow (see
+  // DraftContext.jsx's handleGenerate), but the draft body itself is
+  // already in `draft` as soon as the draft-generation call resolves --
+  // analysis (conflicts/references/template checks, which can take much
+  // longer) is still running in the background at that point, tracked
+  // separately via analysisLoading in the review panel. This means the
+  // spinner only covers the actual draft-generation wait, not the entire
+  // background analysis pass too -- the officer sees and can start
+  // reading the draft as soon as it's ready, not after everything else
+  // also finishes.
+  if (isGeneratingDraft) {
     return (
       <div style={{
         background: 'var(--paper)',
@@ -715,24 +755,29 @@ export default function DraftViewer({
           {exportError && <span className="error-badge">{exportError}</span>}
 
           <div className="gr-editor-btn-group">
-            {/* EXPLICIT MANUAL SAVE BUTTON */}
-            <button
-              type="button"
-              onClick={handleManualSave}
-              disabled={isSaving}
-              className="action-btn save-btn"
-              title="Save Document"
-            >
-              {isSaving ? (
-                <>
-                  <span className="spinner-small" /> Saving...
-                </>
-              ) : (
-                <>
-                  <IconSave /> Save
-                </>
-              )}
-            </button>
+            {/* EXPLICIT MANUAL SAVE BUTTON — only for pages that actually
+                have somewhere to save to; a page reusing this component
+                for a different workflow (no onSaveDraft) shouldn't show a
+                button whose click would silently do nothing server-side. */}
+            {onSaveDraft && (
+              <button
+                type="button"
+                onClick={handleManualSave}
+                disabled={isSaving}
+                className="action-btn save-btn"
+                title="Save Document"
+              >
+                {isSaving ? (
+                  <>
+                    <span className="spinner-small" /> Saving...
+                  </>
+                ) : (
+                  <>
+                    <IconSave /> Save
+                  </>
+                )}
+              </button>
+            )}
 
             {/* Submit for Review — only while this draft hasn't entered
                 the approval workflow yet (status === 'draft'); once
@@ -773,19 +818,6 @@ export default function DraftViewer({
               {copied ? <><IconCheck /> {t('draft_copied')}</> : <><IconCopy /> {t('draft_copy')}</>}
             </button>
 
-            <label
-              className="export-lock-checkbox"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12.5px', color: '#4b5563', cursor: 'pointer', padding: '0 4px' }}
-              title={t('export_lock_checkbox')}
-            >
-              <input
-                type="checkbox"
-                checked={lockExport}
-                onChange={(e) => { setLockExport(e.target.checked); setExportPassword(null); }}
-              />
-              {t('export_lock_checkbox')}
-            </label>
-
             <button
               type="button"
               onClick={handleExportPdf}
@@ -805,27 +837,9 @@ export default function DraftViewer({
             >
               {exporting === 'docx' ? <><span className="spinner-small" /> {t('export_exporting')}</> : <><IconDownload /> {t('export_download_docx')}</>}
             </button>
-          </div>
 
-          {exportPassword && (
-            <div
-              style={{
-                width: '100%', marginTop: '8px', padding: '8px 12px',
-                background: '#eff6ff', border: '1px solid var(--blue)', borderRadius: '6px',
-                fontSize: '13px', color: '#1e3a8a', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px',
-              }}
-            >
-              <span>{t('export_password_banner_prefix')} <strong className="mono">{exportPassword}</strong></span>
-              <button
-                type="button"
-                onClick={() => setExportPassword(null)}
-                style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '14px', color: '#1e3a8a', fontWeight: 'bold' }}
-                aria-label="Dismiss"
-              >
-                ×
-              </button>
-            </div>
-          )}
+            {extraActions}
+          </div>
         </div>
       </div>
 

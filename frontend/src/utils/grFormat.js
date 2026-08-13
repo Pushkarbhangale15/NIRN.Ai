@@ -3,7 +3,7 @@
  * for Tiptap rich text editor while preserving official government document layout.
  */
 
-export function convertGRToHTML(plainText, language = 'marathi', originalPrompt = '') {
+export function convertGRToHTML(plainText, language = 'marathi') {
   if (!plainText || typeof plainText !== 'string') {
     return '<p></p>';
   }
@@ -27,11 +27,6 @@ export function convertGRToHTML(plainText, language = 'marathi', originalPrompt 
 
   const lines = cleanText.trim().split('\n');
   const htmlParts = [];
-  
-  if (originalPrompt) {
-    htmlParts.push(`<p style="text-align: right; margin-bottom: 24px; font-size: 14px; white-space: pre-wrap;">${escapeHtml(originalPrompt)}</p>`);
-  }
-  
   let inHeaderSection = true;
 
   const knownHeadingsRegex = /^(वाचा:|प्रस्तावना:|शासन निर्णय:|शासन परिपत्रक:|शासन शुद्धिपत्रक:|प्रत,|संदर्भ:|टीप:|परिशिष्ट|READ:|PREAMBLE:|GOVERNMENT RESOLUTION:|ORDER:|COPY TO:|REFERENCE:|NOTE:)/i;
@@ -40,6 +35,15 @@ export function convertGRToHTML(plainText, language = 'marathi', originalPrompt 
   const headerKeywordsRegex = /(महाराष्ट्र शासन|Government of Maharashtra|मंत्रालय|Mantralaya|मुंबई|Mumbai|विभाग|Department|क्रमांक|No\.|दिनांक|Date)/i;
 
   let currentBodyBuffer = [];
+  // Once the closing benediction line is seen, every subsequent non-blank
+  // line up to the next known heading (प्रत,/Copy to: etc.) belongs to the
+  // signatory block -- name, designation -- even though only the closing
+  // line and a designation containing "Officer"/"Secretary"/सचिव actually
+  // match a keyword. A bare name-only line (e.g. "Priya Sharma") matched
+  // neither, so it used to fall through to the generic justified-body
+  // rule below, splitting the name from the closing line and designation
+  // it belongs directly under. See findings/signatory_block_audit.md.
+  let inSignatoryBlock = false;
 
   const flushBodyBuffer = () => {
     if (currentBodyBuffer.length > 0) {
@@ -78,15 +82,20 @@ export function convertGRToHTML(plainText, language = 'marathi', originalPrompt 
       continue;
     }
 
-    // 2. Section Headings (वाचा:, प्रस्तावना:, शासन निर्णय:, etc.)
+    // 2. Section Headings (वाचा:, प्रस्तावना:, शासन निर्णय:, प्रत, etc.) --
+    // also terminates any signatory block in progress.
     if (knownHeadingsRegex.test(line)) {
       flushBodyBuffer();
-      htmlParts.push(`<p style="margin-top: 24px; margin-bottom: 12px;"><strong>${escapeHtml(line)}</strong></p>`);
+      inSignatoryBlock = false;
+      htmlParts.push(`<p style="margin-top: 16px; margin-bottom: 8px;"><strong><u>${escapeHtml(line)}</u></strong></p>`);
       continue;
     }
 
     // 3. Closing / Signatory lines
-    if (closingRegex.test(line) || (i > lines.length - 8 && (line.startsWith('(') || line.includes('सचिव') || line.includes('Secretary') || line.includes('कार्यासन') || line.includes('Officer')))) {
+    if (closingRegex.test(line)) {
+      inSignatoryBlock = true;
+    }
+    if (inSignatoryBlock) {
       flushBodyBuffer();
       if (/(महाराष्ट्राचे राज्यपाल|Governor of Maharashtra|आदेशानुसार व नावाने|By order and in the name)/i.test(line)) {
         htmlParts.push(`<p style="text-align: center; margin-bottom: 4px;"><strong>${escapeHtml(line)}</strong></p>`);
@@ -115,7 +124,7 @@ export function convertGRToHTML(plainText, language = 'marathi', originalPrompt 
   return htmlParts.join('');
 }
 
-function escapeHtml(text) {
+export function escapeHtml(text) {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')

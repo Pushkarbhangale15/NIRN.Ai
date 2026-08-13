@@ -85,16 +85,70 @@ def verify_conflict_with_llm(
         "If beneficiary_match is false AND scope_match is false, this is a lexical false positive, "
         "not a genuine conflict -- set \"conflict\": false in that case.\n\n"
 
-        "If there is NO conflict, set \"conflict\": false.\n"
-        "If there is a conflict, set \"conflict\": true, identify the category (must be one of the "
-        "above 10), assign severity (Low, Medium, High, Critical), specify a confidence score "
+        "After beneficiary_match/scope_match, apply a THIRD test to classify the relation:\n"
+        "- \"conflict\": the clauses make INCOMPATIBLE requirements about the same thing -- both "
+        "cannot be followed at once.\n"
+        "- \"redundant\": beneficiary_match is true AND scope_match is true AND the matched clause "
+        "already states the SAME operative decision as the draft clause (same action, same "
+        "rate/amount/authority, just possibly reworded) -- nothing is incompatible, the draft is "
+        "simply reissuing an existing policy. This is NOT a conflict.\n"
+        "- \"distinct\": the clauses are simply unrelated in substance.\n\n"
+
+        "Two worked examples to anchor this distinction:\n"
+        "  CONTRADICTION (relation=conflict): Draft says grants require District Collector approval. "
+        "Matched clause says grants require Divisional Commissioner approval for the same scheme. "
+        "Same beneficiary, same scope, but the required approver is incompatible -- both cannot be "
+        "followed at once. -> conflict: true, relation: \"conflict\".\n"
+        "  RESTATEMENT (relation=redundant): Draft says Rs. 15,000 per polling booth shall be granted "
+        "to District Collector offices for by-election expenses. Matched clause already states the "
+        "same rate, same beneficiary, same purpose, in an existing GR. Nothing here is incompatible -- "
+        "the draft simply reissues what already exists. -> conflict: false, relation: \"redundant\".\n\n"
+
+        "  SCOPE CONFLICT, NOT A RESTATEMENT (relation=conflict): Draft says a grant may be used ONLY "
+        "for 'voting process' expenses. Matched clause says the same grant may be used for the "
+        "broader 'all election-related work' expenses. This LOOKS like a restatement -- same grant, "
+        "same beneficiary, same scope of jurisdiction -- but it is NOT: the draft's word 'only' "
+        "narrows what the matched GR already permits, a genuine incompatibility about what the money "
+        "may be spent on, not a mere reword. Noticing the same general topic, department, or "
+        "beneficiary is NOT enough to call something redundant -- you must check whether the SPECIFIC "
+        "operative requirement itself (the exact rate, authority, permitted use, or deadline) is "
+        "IDENTICAL, not merely adjacent, narrower, or broader. If one clause permits/requires MORE or "
+        "LESS than the other for the same action, that is a conflict, not a restatement, even if both "
+        "clauses are about the same scheme. -> conflict: true, relation: \"conflict\".\n\n"
+
+        "When relation is \"redundant\", you MUST also set \"redundant_action\" to exactly one of "
+        "these three (this drives the recommendation an officer will see, so pick precisely):\n"
+        "  \"reference_existing\" -- the draft clause adds NOTHING beyond the existing GR; it "
+        "shouldn't be issued as new operative text at all, just cited.\n"
+        "    Example: draft restates an existing per-booth grant rate with no new condition -> "
+        "redundant_action: \"reference_existing\".\n"
+        "  \"narrow_scope\" -- the draft restates the existing policy but ALSO adds one genuinely new "
+        "element (a new condition, sub-category, or extra step). Set \"new_element\" to a short, "
+        "SPECIFIC phrase naming exactly what is new -- never a generic phrase like 'additional "
+        "details' or 'minor changes'.\n"
+        "    Example: draft restates an existing grant scheme but additionally requires quarterly "
+        "utilization certificates the existing GR never mentioned -> redundant_action: "
+        "\"narrow_scope\", new_element: \"quarterly utilization certificate requirement\".\n"
+        "  \"supersede_renew\" -- the draft reads like an intentional renewal/update of the existing "
+        "GR (e.g. the same scheme for a new financial year or a new election cycle), not an "
+        "accidental duplicate.\n"
+        "    Example: existing GR covered a 2025 election cycle, draft covers a 2026 cycle with the "
+        "same terms -> redundant_action: \"supersede_renew\".\n"
+        "When relation is NOT \"redundant\", set \"redundant_action\": null and \"new_element\": null.\n\n"
+
+        "If relation is \"conflict\", set \"conflict\": true, identify the category (must be one of "
+        "the above 10), assign severity (Low, Medium, High, Critical), specify a confidence score "
         "(0.0 to 1.0), quote the exact contradicting text from both clauses in \"evidence\", and "
-        "provide a concise reason and recommendation.\n\n"
+        "provide a concise reason and recommendation.\n"
+        "If relation is \"redundant\" or \"distinct\", set \"conflict\": false.\n\n"
         "Return ONLY a raw JSON object (no markdown, no backticks, no comments) matching this structure:\n"
         "{\n"
         "  \"beneficiary_match\": false,\n"
         "  \"scope_match\": false,\n"
         "  \"conflict\": true,\n"
+        "  \"relation\": \"conflict\",\n"
+        "  \"redundant_action\": null,\n"
+        "  \"new_element\": null,\n"
         "  \"category\": \"Funding Conflict\",\n"
         "  \"severity\": \"Critical\",\n"
         "  \"confidence\": 0.95,\n"
@@ -129,19 +183,39 @@ def verify_conflict_with_llm(
         if not parsed or not isinstance(parsed, dict):
             return None
 
-        if not parsed.get("conflict", False):
+        # A "redundant" verdict is deliberately NOT a conflict (conflict stays false for
+        # it -- see the ConflictReportItem.conflict backward-compatibility note below), so
+        # it must be allowed past this gate on its own signal, not on parsed["conflict"].
+        # If the model contradicts itself (conflict:true AND relation:redundant in the same
+        # reply), conflict:true wins -- the boolean officers already rely on is the more
+        # load-bearing signal, so a self-contradictory redundant label is ignored rather
+        # than silently downgrading a claimed conflict.
+        is_redundant = parsed.get("relation") == "redundant" and not parsed.get("conflict", False)
+
+        if not parsed.get("conflict", False) and not is_redundant:
             return None
 
         category = parsed.get("category", "Policy Conflict")
         if category not in VALID_CATEGORIES:
             category = "Policy Conflict"
 
-        severity = parsed.get("severity", "High")
+        # Redundant reissues aren't urgent the way a real conflict is -- default to Low
+        # rather than the conflict path's High when the model doesn't specify.
+        default_severity = "Low" if is_redundant else "High"
+        severity = parsed.get("severity", default_severity)
         if severity not in VALID_SEVERITIES:
-            severity = "High"
+            severity = default_severity
 
-        evidence = parsed.get("evidence", "").strip()
-        reason = parsed.get("reason", "Semantic contradiction detected by AI.")
+        # Pre-existing latent bug, exposed more often now that redundant/distinct
+        # verdicts give the model a legitimate reason to emit "evidence": null (no
+        # contradiction to quote) rather than omitting the key: dict.get(k, default)
+        # only applies the default when the key is ABSENT, not when it's present with
+        # value null -- so this crashed on any reply with an explicit null here.
+        evidence = (parsed.get("evidence") or "").strip()
+        # Same null-vs-absent gap as evidence above: doesn't crash here since nothing
+        # calls .strip() on it, but an explicit null would otherwise get f-string'd into
+        # the literal text "None" and shown to an officer.
+        reason = parsed.get("reason") or "Semantic contradiction detected by AI."
         if evidence:
             reason = f"{evidence} {reason}"
 
@@ -152,29 +226,63 @@ def verify_conflict_with_llm(
         if not isinstance(scope_match, bool):
             scope_match = None
 
-        relation = "conflict"
-        # Deterministic post-processing: if the model's own structured facts show no
-        # beneficiary overlap AND no scope overlap, the raw "conflict"/severity label it
-        # picked is untrustworthy (a lexical false positive) — downgrade regardless of
-        # what it said. This is plain logic, not another model call.
-        if beneficiary_match is False and scope_match is False:
-            relation = "overlap"
-            severity = _SEVERITY_DOWNGRADE.get(severity, "Low")
-            reason = f"[Auto-downgraded: no beneficiary or scope overlap per model's own analysis] {reason}"
+        if is_redundant:
+            relation = "redundant"
+            # The recommendation is built deterministically from matched_gr_id (a known-
+            # correct function parameter) rather than trusting the model to echo the GR id
+            # back accurately in freeform prose -- this guarantees recommendation is always
+            # non-empty and always one of the three concrete actions, never a generic
+            # placeholder, regardless of how well the model complies with the prompt.
+            redundant_action = parsed.get("redundant_action")
+            new_element = (parsed.get("new_element") or "").strip()
+            if redundant_action == "narrow_scope" and new_element:
+                recommendation = f"Narrow this clause to only the new element: {new_element}"
+            elif redundant_action == "supersede_renew":
+                recommendation = (
+                    f"If this is intended to supersede or renew {matched_gr_id}, state that "
+                    f"explicitly in the वाचा: block"
+                )
+            else:
+                # Default / "reference_existing" / anything unrecognized -- the safest and
+                # most common case when the model doesn't cleanly pick one of the three.
+                recommendation = f"Reference existing GR {matched_gr_id} instead of issuing a new order"
+        else:
+            relation = "conflict"
+            # Deterministic post-processing: if the model's own structured facts show no
+            # beneficiary overlap AND no scope overlap, the raw "conflict"/severity label it
+            # picked is untrustworthy (a lexical false positive) — downgrade regardless of
+            # what it said. This is plain logic, not another model call. (unchanged)
+            if beneficiary_match is False and scope_match is False:
+                relation = "overlap"
+                severity = _SEVERITY_DOWNGRADE.get(severity, "Low")
+                reason = f"[Auto-downgraded: no beneficiary or scope overlap per model's own analysis] {reason}"
+            recommendation = parsed.get("recommendation") or "Review clauses for consistency."
+
+        # Same null-vs-absent gap as evidence/reason: an explicit "confidence": null would
+        # pass float(None), which raises TypeError, not caught by the not-in-list guards
+        # that protect category/severity. 0 is a legitimate confidence value, so this can't
+        # use the `or` shorthand (0 or 0.70 would wrongly become 0.70) -- checked explicitly.
+        raw_confidence = parsed.get("confidence")
+        confidence = float(raw_confidence) if raw_confidence is not None else 0.70
 
         return ConflictReportItem(
             draft_clause=draft_clause,
             matched_gr=matched_gr_label,
             matched_clause=matched_clause,
-            conflict=True,
+            # Backward compatible: this field's meaning is unchanged (True only for a
+            # genuine conflict). It was previously hardcoded True because returning None
+            # above was the only other path; now a redundant verdict reaches this
+            # constructor too, and must carry conflict=False to preserve that meaning.
+            conflict=not is_redundant,
             category=category,
             severity=severity,
-            confidence=float(parsed.get("confidence", 0.70)),
+            confidence=confidence,
             reason=reason,
-            recommendation=parsed.get("recommendation", "Review clauses for consistency."),
+            recommendation=recommendation,
             existing_gr_id=matched_gr_id,
             existing_gr_title=matched_gr_title,
             existing_department=matched_department or "",
+            existing_gr_date=matched_gr_date,
             source_url=source_url,
             relation=relation,
             beneficiary_match=beneficiary_match,

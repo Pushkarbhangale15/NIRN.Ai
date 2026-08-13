@@ -25,7 +25,7 @@ import re
 import uuid
 from datetime import date as date_type
 from html.parser import HTMLParser
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -37,6 +37,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import template_rules
 from db.base import get_session
 from db.models import Officer
 from db.repositories import drafts as drafts_repo
@@ -291,13 +292,38 @@ def _add_header_block(document: Document, *, department: str, gr_number: Optiona
     p_pr.append(p_borders)
 
 
-def _add_subject(document: Document, title: str, is_marathi: bool) -> None:
+def _add_subject(document: Document, subject_line: Optional[str], is_marathi: bool) -> None:
+    """
+    The AI-generated subject line -- unlabeled, bold, right-aligned,
+    ALWAYS a single line -- mirroring the TipTap editor/PDF export's
+    subject-line block (see findings/brief_topright_*.md for the retired
+    verbatim-brief mechanism this replaced, and
+    findings/redundancy_detection_relation_field.md-style task log for
+    the subject-line work itself). Already summarized and length-capped
+    server-side (backend/prompts.py's COPILOT_DRAFT + template_rules.py's
+    truncate_subject_line()) to fit this exact box, so unlike the old
+    verbatim brief text, no multi-line wrapping or JUSTIFY-stretch is
+    needed here -- a capped string fits one line by construction.
+
+    left_indent narrows the paragraph and keeps its right edge at the
+    normal page margin (no right_indent set), so the box is roughly the
+    right half of the text column -- same position the old multi-line
+    block occupied, just no longer needing JUSTIFY to fill it, since
+    RIGHT alignment alone puts a single line flush against that same
+    right edge.
+    """
+    if not subject_line or not subject_line.strip():
+        # No subject line exists for OCR-uploaded drafts or any draft that
+        # somehow has neither an LLM-produced nor a fallback-derived one
+        # -- nothing to render, matching the editor's own behaviour for
+        # the identical case (see brief_topright_display_implementation.md).
+        return
+
     p = document.add_paragraph()
-    label = "विषय" if is_marathi else "Subject"
-    run_label = p.add_run(f"{label}: ")
-    _set_run_font(run_label, size_pt=12, bold=True)
-    run_title = p.add_run(title)
-    _set_run_font(run_title, size_pt=12, bold=True)
+    p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    p.paragraph_format.left_indent = Inches(3.0)
+    run = p.add_run(subject_line.strip())
+    _set_run_font(run, size_pt=12, bold=True)
 
 
 def _add_references_section(document: Document, references, is_marathi: bool) -> None:
@@ -315,15 +341,75 @@ def _add_references_section(document: Document, references, is_marathi: bool) ->
         _set_run_font(run, size_pt=12)
 
 
-def _add_signature_block(document: Document, *, name: str, designation: str, is_marathi: bool) -> None:
+# Matches the closing benediction line in either script/wording variant —
+# used to find where the LLM's own inline signature block starts in
+# `content`, so it can be excised in favor of the single, correctly
+# right-aligned block _add_closing_and_signature_block renders instead.
+# See findings/signatory_block_audit.md — DOCX previously rendered this
+# block TWICE (once here, once inline from the LLM's own text at whatever
+# alignment _render_html_body happened to give it).
+_CLOSING_LINE_RE = re.compile(
+    r"महाराष्ट्राचे\s+राज्यपाल\s+यांच्या\s+(?:आदेशानुसार\s+व\s+नावाने|नावाने\s+व\s+आदेशानुसार)\.?"
+    r"|By\s+order\s+and\s+in\s+the\s+name\s+of\s+the\s+Governor\s+of\s+Maharashtra\.?",
+    re.IGNORECASE | re.UNICODE,
+)
+_COPY_TO_RE = re.compile(r"प्रत\s*,|Copy\s+to\s*:", re.IGNORECASE | re.UNICODE)
+_HTML_P_BLOCK_RE = re.compile(r"<p\b[^>]*>.*?</p>", re.DOTALL | re.IGNORECASE)
+
+
+def _split_off_signature(content: str) -> Tuple[str, str]:
+    """
+    Cuts the closing line + name + designation out of `content`, returning
+    (everything before the closing line, everything from the next प्रत/
+    Copy-to marker onward). If no closing line is found, returns
+    (content, "") unchanged. Handles both raw plain-text drafts and
+    Tiptap-saved HTML (operates on whole <p>...</p> blocks in that case,
+    so a mid-tag cut never reaches the HTML parser).
+    """
+    if _looks_like_html(content):
+        blocks = list(_HTML_P_BLOCK_RE.finditer(content))
+        closing_idx = next((i for i, m in enumerate(blocks) if _CLOSING_LINE_RE.search(m.group(0))), None)
+        if closing_idx is None:
+            return content, ""
+        after_idx = next(
+            (j for j in range(closing_idx + 1, len(blocks)) if _COPY_TO_RE.search(blocks[j].group(0))),
+            None,
+        )
+        before = content[: blocks[closing_idx].start()].rstrip()
+        after = content[blocks[after_idx].start():] if after_idx is not None else ""
+        return before, after
+
+    lines = content.split("\n")
+    closing_idx = next((i for i, line in enumerate(lines) if _CLOSING_LINE_RE.search(line)), None)
+    if closing_idx is None:
+        return content, ""
+    after_idx = next(
+        (j for j in range(closing_idx + 1, len(lines)) if _COPY_TO_RE.search(lines[j])),
+        None,
+    )
+    before = "\n".join(lines[:closing_idx]).rstrip()
+    after = "\n".join(lines[after_idx:]) if after_idx is not None else ""
+    return before, after
+
+
+def _add_closing_and_signature_block(document: Document, *, name: str, designation: str, is_marathi: bool) -> None:
     document.add_paragraph()  # spacer
+    closing_text = (
+        "महाराष्ट्राचे राज्यपाल यांच्या आदेशानुसार व नावाने."
+        if is_marathi
+        else "By order and in the name of the Governor of Maharashtra."
+    )
+    p0 = document.add_paragraph()
+    p0.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    _add_centered_run(p0, closing_text, size_pt=12, bold=True)
+
     p1 = document.add_paragraph()
     p1.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     _add_centered_run(p1, f"({name})", size_pt=12, bold=True)
 
     p2 = document.add_paragraph()
     p2.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    _add_centered_run(p2, designation or ("शासकीय अधिकारी" if is_marathi else "Government Officer"), size_pt=12)
+    _add_centered_run(p2, designation, size_pt=12)
 
     p3 = document.add_paragraph()
     p3.alignment = WD_ALIGN_PARAGRAPH.RIGHT
@@ -357,7 +443,7 @@ def _add_page_numbers(document: Document) -> None:
 
 def generate_gr_docx(
     *,
-    title: str,
+    subject_line: Optional[str],
     department: str,
     gr_number: Optional[str],
     issue_date: date_type,
@@ -379,6 +465,10 @@ def generate_gr_docx(
 
     _configure_fallback_style(document)
 
+    # Subject-line block goes FIRST -- above the masthead, at the very
+    # top of the document, matching where it sits in the TipTap editor
+    # and PDF export (see findings/brief_topright_display_implementation.md).
+    _add_subject(document, subject_line, is_marathi)
     _add_header_block(
         document,
         department=department,
@@ -386,10 +476,19 @@ def generate_gr_docx(
         issue_date=issue_date.strftime("%d/%m/%Y"),
         is_marathi=is_marathi,
     )
-    _add_subject(document, title, is_marathi)
     _add_references_section(document, references, is_marathi)
-    _render_html_body(document, content_html)
-    _add_signature_block(document, name=officer_name, designation=officer_designation, is_marathi=is_marathi)
+
+    before, after = _split_off_signature(content_html)
+    _render_html_body(document, before)
+    _add_closing_and_signature_block(
+        document,
+        name=officer_name,
+        designation=template_rules.resolve_designation(officer_designation, is_marathi),
+        is_marathi=is_marathi,
+    )
+    if after:
+        _render_html_body(document, after)
+
     _add_page_numbers(document)
 
     buffer = io.BytesIO()
@@ -428,7 +527,7 @@ async def export_docx(
 
     try:
         docx_bytes = generate_gr_docx(
-            title=row.title,
+            subject_line=row.subject_line,
             department=row.department,
             gr_number=row.gr_number,
             issue_date=row.created_at.date(),

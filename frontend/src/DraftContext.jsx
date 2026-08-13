@@ -40,7 +40,11 @@ export function DraftProvider({ children }) {
 
     try {
       const res = await api.copilotDraft(prompt, language.toLowerCase(), department);
-      setDraftResult(res);
+      // res already carries subject_line (what DraftViewer's top-right box
+      // actually renders now) directly from DraftGenerateResponse. brief is
+      // attached here too, at the one moment `prompt` is unambiguously the
+      // text that produced THIS draft, for anything else that still reads it.
+      setDraftResult({ ...res, brief: prompt });
       setCurrentStage(2);
 
       setAnalysisLoading(true);

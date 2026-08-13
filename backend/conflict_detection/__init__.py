@@ -294,7 +294,7 @@ def detect_cross_department_conflicts(
         # The reranker scores each candidate's snippet jointly with the clause text, so it
         # can promote semantically conflicting entries that the bi-encoder ranked lower.
         # llm_eligible_keys is now built from the reranked top-K, not the raw bi-encoder slice.
-        reranked_top = rerank_candidates(clause, candidates, top_k=settings.CANDIDATES_PER_CLAUSE)
+        reranked_top, reranker_scores_by_key = rerank_candidates(clause, candidates, top_k=settings.CANDIDATES_PER_CLAUSE)
         llm_eligible_keys = {(h.gr_id, h.snippet) for h in reranked_top}
 
         clause_is_llm_eligible = clause_index in llm_eligible_indices
@@ -330,6 +330,7 @@ def detect_cross_department_conflicts(
                     source="jurisdiction" if key in jurisdiction_keys else "top_k",
                     reached_llm=reached_llm,
                     rule_engine_result="conflict" if det_conflict else "no_conflict",
+                    reranker_score=reranker_scores_by_key.get(key),
                 ))
 
             if det_conflict:
@@ -354,6 +355,10 @@ def detect_cross_department_conflicts(
                 conflicts.append(llm_conflict)
 
         if trace is not None:
+            distinct_ratio = (
+                len({hit.gr_id for hit in candidates}) / len(candidates)
+                if candidates else None
+            )
             trace.append(ClauseRetrievalTrace(
                 clause_index=clause_index,
                 clause_preview=clause[:120],
@@ -362,6 +367,7 @@ def detect_cross_department_conflicts(
                 top_k=settings.RULE_ENGINE_CANDIDATES_PER_CLAUSE,
                 candidates_per_clause_budget=settings.CANDIDATES_PER_CLAUSE,
                 candidates_returned=len(candidates),
+                distinct_candidate_ratio=distinct_ratio,
                 candidates=candidate_traces,
             ))
 

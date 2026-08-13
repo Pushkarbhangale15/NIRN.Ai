@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useLanguage } from '../../LanguageContext.jsx';
 import { generateConflictPDF } from '../../utils/pdfExport.js';
+import { downloadFile } from '../../utils/downloadFile.js';
 
 const IconWarningTriangle = () => (
 
@@ -81,7 +82,12 @@ export default function ConflictCard({
   // Ignored (dismissed) conflicts are excluded from the active list, all
   // counts, and every resolve/select operation — they're shown separately
   // below, read-only, with the reason they were ignored.
-  const activeConflicts = conflicts.filter(c => !c.is_dismissed);
+  // relation === 'redundant' is a warning (possible duplicate), not a
+  // conflict — kept out of activeConflicts so it never inflates the
+  // "Conflicts Detected" count or the resolve/select/download-report flows,
+  // and shown in its own surfaced-not-gating section below instead.
+  const activeConflicts = conflicts.filter(c => !c.is_dismissed && c.relation !== 'redundant');
+  const redundantItems = conflicts.filter(c => !c.is_dismissed && c.relation === 'redundant');
   const dismissedConflicts = conflicts.filter(c => c.is_dismissed);
 
   const resolvableConflicts = activeConflicts.filter(c => c.conflict_id);
@@ -92,13 +98,14 @@ export default function ConflictCard({
     if (generatingFull) return;
     setGeneratingFull(true);
     try {
-      await generateConflictPDF(draftText, activeConflicts, {
+      const { blob, filename } = await generateConflictPDF(draftText, activeConflicts, {
         ...metadata,
         reportType: 'full',
         templateIssues,
         references,
         summary,
       });
+      downloadFile(blob, filename);
     } catch (err) {
       console.error('Full conflict report PDF generation failed:', err);
     } finally {
@@ -110,10 +117,11 @@ export default function ConflictCard({
     if (generatingIdx !== null) return;
     setGeneratingIdx(idx);
     try {
-      await generateConflictPDF(draftText, conflict, {
+      const { blob, filename } = await generateConflictPDF(draftText, conflict, {
         ...metadata,
         reportType: 'individual',
       });
+      downloadFile(blob, filename);
     } catch (err) {
       console.error('Conflict report PDF generation failed:', err);
     } finally {
@@ -180,6 +188,19 @@ export default function ConflictCard({
           }}>
             {activeConflicts.length} Conflict{activeConflicts.length === 1 ? '' : 's'} Detected
           </span>
+          {redundantItems.length > 0 && (
+            <span style={{
+              fontSize: '11px',
+              fontWeight: 'bold',
+              background: '#fff7ed',
+              color: '#92400e',
+              padding: '2px 8px',
+              borderRadius: '12px',
+              border: '1.5px solid var(--yellow)'
+            }}>
+              ⚠ {redundantItems.length} Possible Duplicate{redundantItems.length === 1 ? '' : 's'}
+            </span>
+          )}
           {dismissedConflicts.length > 0 && (
             <span style={{
               fontSize: '11px',
@@ -585,6 +606,55 @@ export default function ConflictCard({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Possible-duplicate warnings (relation === 'redundant') — surfaced, not
+              gating: shown regardless of whether there are also real conflicts above,
+              never blocks submission/download, and needs no dismissal to proceed. */}
+          {!loading && redundantItems.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: activeConflicts.length > 0 ? '16px' : 0 }}>
+              {redundantItems.map((item, idx) => (
+                <div key={item.conflict_id || `redundant-${idx}`} style={{
+                  border: '1.5px solid var(--yellow)',
+                  borderRadius: '8px',
+                  padding: '14px 16px',
+                  background: '#fff7ed',
+                  boxShadow: '0 2px 0 var(--yellow)'
+                }}>
+                  {/* WARN */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+                    <span style={{ fontSize: '16px' }}>⚠</span>
+                    <span style={{ fontSize: '14.5px', fontWeight: 'bold', color: '#92400e' }}>
+                      {isMr ? 'संभाव्य पुनरावृत्ती — तत्सम धोरण आधीच अस्तित्वात आहे' : 'Possible Duplicate — Similar Policy Already Exists'}
+                    </span>
+                  </div>
+
+                  <div style={{ fontSize: '13.5px', color: '#78350f', fontStyle: 'italic', marginBottom: '10px' }}>
+                    "{item.draft_clause}"
+                  </div>
+
+                  {/* INFORM — gr_id, title, date inline, no dropdown */}
+                  <div style={{ fontSize: '13.5px', color: '#78350f', marginBottom: '10px' }}>
+                    <strong>{isMr ? 'जुळणारा शासन निर्णय: ' : 'Matches: '}</strong>
+                    {item.existing_gr_title || item.existing_department?.replace(/_/g, ' ')}
+                    {' '}({item.existing_gr_id}{item.existing_gr_date ? `, ${item.existing_gr_date}` : ''})
+                  </div>
+
+                  {/* SUGGEST — the verifier's own recommendation, never a placeholder */}
+                  <div style={{
+                    fontSize: '14px',
+                    background: '#fff',
+                    border: '1px solid var(--yellow)',
+                    padding: '9px 12px',
+                    borderRadius: '6px',
+                    color: '#92400e',
+                    lineHeight: '1.4'
+                  }}>
+                    <strong>{isMr ? 'सूचना: ' : 'Suggestion: '}</strong>{item.recommendation}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 

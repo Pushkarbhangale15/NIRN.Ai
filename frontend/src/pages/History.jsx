@@ -7,6 +7,7 @@ import { useDraft } from "../DraftContext.jsx";
 import { generateGRDocumentPDF } from "../utils/pdfExport.js";
 import { DRAFT_STATUSES, statusBadgeClass, statusLabel } from "../constants/workflowStatus.js";
 import HashBadge from "../components/HashBadge.jsx";
+import { downloadFile } from "../utils/downloadFile.js";
 
 // Same department list used by DraftInputCard.jsx (not exported there, so
 // mirrored locally to avoid touching a file another agent may be editing).
@@ -477,6 +478,13 @@ export default function History() {
         references: detail.references || [],
         status: detail.status,
         returned_reason: detail.returned_reason,
+        // Already persisted (generated_drafts.brief), already returned by
+        // GET /api/drafts/{id} -- just wasn't being carried through into
+        // draftResult before. null for OCR-uploaded drafts (no officer
+        // prompt exists for those), which is correct, not a bug.
+        brief: detail.brief,
+        // What DraftViewer's top-right box actually renders now.
+        subject_line: detail.subject_line,
       };
       setDraftResult(fullDraftObj);
       setAnalysisReport({
@@ -496,7 +504,7 @@ export default function History() {
     setExportingKey(key);
     try {
       const detail = await api.getDraftDetail(draftId);
-      await generateGRDocumentPDF(
+      const { blob, filename } = await generateGRDocumentPDF(
         {
           title: detail.title,
           gr_number: detail.gr_number,
@@ -505,6 +513,7 @@ export default function History() {
         },
         detail.content
       );
+      downloadFile(blob, filename);
     } catch (err) {
       setActionError(err.message || "PDF export failed.");
     } finally {
@@ -518,12 +527,7 @@ export default function History() {
     setExportingKey(key);
     try {
       const { blob, filename } = await api.exportDocx(draftId);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadFile(blob, filename);
     } catch (err) {
       setActionError(err.message || "DOCX export failed.");
     } finally {

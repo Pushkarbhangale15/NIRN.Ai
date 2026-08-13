@@ -323,7 +323,6 @@ export default function Draft() {
               )}
               <DraftViewer
                 draft={draftResult}
-                originalPrompt={prompt}
                 loading={loading}
                 onSaveDraft={handleSaveDraft}
                 onSubmitForReview={handleSubmitForReview}

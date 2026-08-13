@@ -42,6 +42,13 @@ class Relation(str, Enum):
     OVERLAP = "overlap"         # same subject matter, no contradiction
     SUPERSEDES = "supersedes"   # the draft clause replaces the existing one
     UNRELATED = "unrelated"
+    # Beneficiary AND scope both match and the operative content restates the
+    # same policy rather than contradicting it -- a reissue/duplicate, not a
+    # conflict. Distinct from OVERLAP above: OVERLAP is set today when
+    # beneficiary/scope do NOT match (see llm_verifier.py's downgrade rule);
+    # REDUNDANT is the opposite trigger condition, so it is its own value
+    # rather than reusing OVERLAP.
+    REDUNDANT = "redundant"
 
 
 class GRStatus(str, Enum):
@@ -122,9 +129,15 @@ class ConflictHit(BaseModel):
     existing_gr_title: str
     existing_department: str
     existing_clause: str
+    existing_gr_date: Optional[str] = None
     relation: Relation
     confidence: float = Field(..., ge=0.0, le=1.0)
     justification: str
+    # Only meaningful (and only ever populated) when relation == REDUNDANT --
+    # the specific action an officer should take (reference the existing GR,
+    # narrow the clause to its genuinely new element, or state supersession
+    # explicitly). Not backfilled for older CONFLICT/OVERLAP rows.
+    recommendation: Optional[str] = None
     source_url: Optional[str] = None
     conflict_type: Optional[str] = "Policy Conflict"
     severity: Optional[str] = "High"
@@ -213,6 +226,7 @@ class DraftGenerateResponse(BaseModel):
     title: str
     department: str
     body_text: str
+    subject_line: Optional[str] = None
     references: List[CorpusHit] = []
     gr_number: Optional[str] = None
     language: Optional[str] = None
@@ -423,6 +437,7 @@ class GeneratedDraftDetail(BaseModel):
     content: str
     content_plain: Optional[str] = None
     brief: Optional[str] = None
+    subject_line: Optional[str] = None
     drafted_by: uuid.UUID
     drafted_by_name: Optional[str] = None
     created_at: datetime

@@ -20,10 +20,13 @@ Rule IDs follow the scheme  MOP-NNN  so they can be traced to a specific
 paragraph in the manual.
 """
 
+import logging
 import re
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from schemas import Severity, TemplateIssue
+
+logger = logging.getLogger("nirn.template_rules")
 
 
 # =========================================================================
@@ -415,6 +418,98 @@ def strip_llm_formatting_artifacts(text: str) -> str:
 
 
 # =========================================================================
+# Subject-line extraction + deterministic truncation backstop
+# =========================================================================
+# See prompts.py's COPILOT_DRAFT "SUBJECT LINE" section for the model-facing
+# side of this contract. Caps were measured, not guessed, against the fixed
+# top-right box shared by the editor/PDF/DOCX renderers (real font-metrics
+# measurement via PIL against the actual installed fonts each surface uses).
+SUBJECT_LINE_CHAR_CAP = {"english": 34, "marathi": 36}
+
+_SUBJECT_LINE_MARKER_RE = re.compile(
+    r"^\s*SUBJECT_LINE:\s*(?P<subject>[^\n]*)\n\s*-{3,}\s*\n?",
+    re.IGNORECASE,
+)
+
+
+def extract_subject_line(raw_text: str) -> Tuple[Optional[str], str]:
+    """
+    Pulls the model's leading `SUBJECT_LINE: ...` / `---` marker off the
+    front of a raw draft response.
+
+    Returns (subject_line_or_None, remaining_body_text). Purely additive to
+    the existing वाचा:/clause parsing: whatever follows the marker is
+    returned completely unchanged, so this never touches how the rest of
+    the document is parsed downstream -- it only ever removes text that
+    precedes it.
+
+    The returned subject line is the RAW extracted text, not yet
+    length-checked -- call truncate_subject_line() on it before it reaches
+    any renderer.
+    """
+    match = _SUBJECT_LINE_MARKER_RE.match(raw_text)
+    if not match:
+        return None, raw_text
+    subject = match.group("subject").strip()
+    remaining = raw_text[match.end():].lstrip("\n")
+    return (subject or None), remaining
+
+
+def truncate_subject_line(subject: Optional[str], language: str, fallback_text: str = "") -> str:
+    """
+    Deterministic truncation backstop -- runs regardless of what the model
+    returned, so the fixed-size subject-line box in the editor/PDF/DOCX can
+    never overflow, no matter how well (or badly) the model followed the
+    character-ceiling instruction in prompts.py.
+
+    - Missing/empty subject: falls back to fallback_text (the caller passes
+      the draft's first operative clause), truncated the same way -- the
+      box is never left blank.
+    - Cuts at the last complete whitespace-bounded word boundary at or
+      before the cap, never mid-word/mid-conjunct -- a raw character-index
+      cut could land inside a Marathi matra/conjunct cluster and render a
+      broken glyph; whitespace-boundary cutting can't do that, since
+      conjuncts are never separated by spaces within a word.
+    - Appends '…' only when truncation actually occurred, so a subject line
+      that already fit is never needlessly marked as cut.
+    - Logs every time this backstop actually shortens something (original
+      vs. final length) -- deliberately NOT logged when the model's own
+      output already fit, since that's the expected case, not a correction.
+      This log is the intended signal for how often the prompt instruction
+      is failing on its own, for judging later whether it needs more tuning.
+    """
+    cap = SUBJECT_LINE_CHAR_CAP.get((language or "").lower(), SUBJECT_LINE_CHAR_CAP["english"])
+    text = (subject or "").strip()
+    if not text:
+        text = (fallback_text or "").strip()
+        if not text:
+            return ""
+
+    if len(text) <= cap:
+        return text
+
+    words = text.split()
+    truncated = ""
+    for i in range(len(words), 0, -1):
+        candidate = " ".join(words[:i])
+        if len(candidate) <= cap - 1:  # reserve 1 char for the "…" suffix
+            truncated = candidate
+            break
+    if not truncated:
+        # Even a single word exceeds the cap (rare, but possible for a long
+        # compound Marathi word) -- a hard character cut is the only option
+        # left; still better than leaving the box empty.
+        truncated = text[:max(cap - 1, 1)]
+
+    final = f"{truncated}…"
+    logger.info(
+        "Subject-line truncation backstop fired: %d chars -> %d chars (cap=%d, lang=%s)",
+        len(text), len(final), cap, language,
+    )
+    return final
+
+
+# =========================================================================
 # Placeholder-leak detection — runs on every generated draft before it's
 # returned, independent of the MOP rule registry below (this is a
 # correctness gate, not a style/structure check).
@@ -431,6 +526,18 @@ _PLACEHOLDER_PATTERNS = [
     # "[Under Secretary to Government]" or "[Office/Officer 1]".
     r"\[[^\]\n]{0,80}(?:required|insert|specify|enter|fill in|placeholder|TBD|your |here\b)[^\]\n]{0,40}\]",
 ]
+
+# Sanctioned by prompts.py's HALLUCINATION POLICY: the model is explicitly told to
+# emit these two tokens instead of fabricating a department name or citation it
+# genuinely doesn't have (e.g. a retrieved GR with OCR-failed metadata). These are
+# intentional, correct output -- not unrendered template artifacts -- so they must
+# never be flagged as leaks despite matching the generic bracket pattern above.
+_SANCTIONED_PLACEHOLDERS = {
+    "[Department name required]",
+    "[Reference required]",
+    "[विभागाचे नाव आवश्यक]",
+    "[संदर्भ आवश्यक]",
+}
 
 # Bare "Month"/"Year" only count as leaks when they appear where a real date
 # should be (immediately after the दिनांक:/Dated: label) — matching them
@@ -450,10 +557,40 @@ def find_placeholder_leaks(text: str) -> List[str]:
     leaks: List[str] = []
     for pattern in _PLACEHOLDER_PATTERNS:
         leaks.extend(re.findall(pattern, text, re.IGNORECASE))
+    leaks = [leak for leak in leaks if leak not in _SANCTIONED_PLACEHOLDERS]
     date_leak = re.search(_DATE_LABEL_LEAK_PATTERN, text, re.IGNORECASE)
     if date_leak:
         leaks.append(date_leak.group(0).strip())
     return leaks
+
+
+_DESIGNATION_MARATHI_FALLBACK = "शासनाचे अवर सचिव"
+_DESIGNATION_ENGLISH_FALLBACK = "Under Secretary to Government"
+
+
+def resolve_designation(designation: Optional[str], is_marathi: bool) -> str:
+    """
+    Returns `designation` in the script matching the draft's language.
+
+    officers.designation (db/models.py) is free text an admin can set to
+    anything, so lookup goes through KnowledgeService's office_designations
+    glossary (backend/data/glossary/office_designations.json — 25 titles
+    sourced from real GRs, e.g. "Deputy Secretary" -> "उप सचिव"), not a
+    hardcoded map here. A designation with no glossary entry (e.g. this
+    project's seeded "Desk Officer", which the glossary doesn't cover)
+    falls back to the standard generic Marathi title rather than leaking
+    English script into an otherwise-Marathi document.
+    """
+    if not is_marathi:
+        return designation or _DESIGNATION_ENGLISH_FALLBACK
+    if not designation:
+        return _DESIGNATION_MARATHI_FALLBACK
+    from knowledge import get_knowledge_service
+
+    entry = get_knowledge_service().find_designation(designation)
+    if entry and entry.get("marathi"):
+        return entry["marathi"]
+    return _DESIGNATION_MARATHI_FALLBACK
 
 
 # =========================================================================

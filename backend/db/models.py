@@ -177,6 +177,12 @@ class GeneratedDraft(Base):
     content_plain: Mapped[str | None] = mapped_column(Text, nullable=True)
     department: Mapped[str] = mapped_column(String(160), nullable=False)
     brief: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # AI-generated, deterministically length-capped summary of `brief`, shown
+    # in the fixed top-right box across editor/PDF/DOCX (replaces the old
+    # verbatim-brief block -- see template_rules.py's truncate_subject_line()
+    # and prompts.py's COPILOT_DRAFT). Short String column, not Text: this is
+    # capped to ~36 chars by construction, never a long value.
+    subject_line: Mapped[str | None] = mapped_column(String(80), nullable=True)
     gr_number: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     status: Mapped[DraftStatus] = mapped_column(
         _pg_enum(DraftStatus, "draft_status"), nullable=False, default=DraftStatus.DRAFT, index=True
@@ -247,6 +253,16 @@ class DraftConflict(Base):
     detected_by: Mapped[ConflictDetectedBy] = mapped_column(
         _pg_enum(ConflictDetectedBy, "conflict_detected_by"), nullable=False
     )
+    # Plain string, not a Postgres enum like severity/detected_by above -- this taxonomy
+    # (schemas.Relation) is still evolving, and a plain column avoids the ALTER TYPE
+    # transaction restrictions of extending a Postgres enum later. Nullable: existing
+    # rows predate this column and have no relation on record (routes.py falls back to
+    # OVERLAP for those, matching the previous hardcoded behavior exactly).
+    relation: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Only meaningful (and only ever populated) when relation == "redundant" -- the
+    # specific action an officer should take. NULL for CONFLICT/OVERLAP rows and for
+    # anything persisted before this column existed.
+    recommendation: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_dismissed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     dismissed_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_resolved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

@@ -128,3 +128,9 @@ logger.info("%s v%s | vector DB: %s | LLM: %s | KB Terms: %d",
             retrieval.is_connected(), llm.is_configured(),
             get_knowledge_service().get_summary_stats().get("total_terms", 0))
 
+if settings.LLM_PROVIDER == "ollama":
+    logger.info("LLM provider: ollama | URL: %s | model: %s",
+                settings.OLLAMA_BASE_URL, settings.OLLAMA_MODEL)
+else:
+    logger.info("LLM provider: %s | model: %s", settings.LLM_PROVIDER, settings.LLM_MODEL)
+

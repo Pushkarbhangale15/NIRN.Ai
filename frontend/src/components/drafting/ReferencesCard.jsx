@@ -1,6 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useLanguage } from '../../LanguageContext.jsx';
+import { api } from '../../api.js';
 import { generateReferencesReportPDF } from '../../utils/pdfExport.js';
+import { downloadFile } from '../../utils/downloadFile.js';
 
 const IconLink = () => (
   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
@@ -27,6 +30,60 @@ export default function ReferencesCard({ references = [], loading, hasGenerated,
   const [expandedIndex, setExpandedIndex] = useState(0);
   const [generatingReport, setGeneratingReport] = useState(false);
 
+  // "View Source" dropdown — duplicated from Search.jsx's per-hit source
+  // dropdown (state/handlers/markup), NOT extracted into a shared
+  // component, so Search.jsx stays completely untouched. Adapted to be
+  // per-reference: openDropdownIdx and sourcePanel are always scoped to
+  // whichever reference (by idx) triggered them, so opening one
+  // reference's source never bleeds into another's — same independence
+  // guarantee Search.jsx's single-cursor pattern gives per search hit.
+  const [openDropdownIdx, setOpenDropdownIdx] = useState(null);
+  // Screen-space anchor for the open menu, in fixed-position coordinates
+  // (button's own getBoundingClientRect()). The menu is portaled to
+  // document.body and positioned from this rather than nested inside the
+  // card, because the card's outer wrapper has overflow:hidden (needed to
+  // clip its header to the card's rounded corners) — a menu nested inside
+  // it gets silently clipped whenever it opens near the card's bottom edge.
+  const [menuAnchor, setMenuAnchor] = useState(null); // { top, left } | null
+  const [sourcePanel, setSourcePanel] = useState(null); // { idx, ref, text, loading } | null
+
+  const closeDropdown = () => {
+    setOpenDropdownIdx(null);
+    setMenuAnchor(null);
+  };
+
+  useEffect(() => {
+    document.addEventListener('click', closeDropdown);
+    return () => document.removeEventListener('click', closeDropdown);
+  }, []);
+
+  const openSource = async (ref, idx, language, e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    setSourcePanel({ idx, ref, text: '', loading: true });
+    try {
+      const res = await api.getCorpusOcr(ref.gr_id, language);
+      setSourcePanel({ idx, ref, text: res.text || '', loading: false });
+    } catch (err) {
+      setSourcePanel({ idx, ref, text: 'Error loading full text for this GR.', loading: false });
+    }
+  };
+
+  const openOfficialPdf = async (ref, idx, e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    try {
+      const res = await api.getOfficialGr(ref.gr_id, ref.department, ref.issued_on || '', ref.title || '');
+      if (res.status === 'found' && res.url) {
+        window.open(res.url, '_blank');
+      } else {
+        alert('Official Government Resolution could not be located. Displaying the archived OCR version.');
+        openSource(ref, idx, 'mr', e);
+      }
+    } catch (err) {
+      alert('Official Government Resolution could not be located. Displaying the archived OCR version.');
+      openSource(ref, idx, 'mr', e);
+    }
+  };
+
   if (!hasGenerated) {
     return (
       <div style={{
@@ -51,11 +108,14 @@ export default function ReferencesCard({ references = [], loading, hasGenerated,
 
   const displayRefs = Array.isArray(references) ? references : [];
 
+  // Reports every reference currently shown on the card (displayRefs),
+  // not just whichever one happens to be expanded.
   const handleDownloadReport = async () => {
     if (generatingReport) return;
     setGeneratingReport(true);
     try {
-      await generateReferencesReportPDF(displayRefs, metadata);
+      const { blob, filename } = await generateReferencesReportPDF(displayRefs, metadata);
+      downloadFile(blob, filename);
     } catch (err) {
       console.error('References report PDF generation failed:', err);
     } finally {
@@ -216,8 +276,39 @@ export default function ReferencesCard({ references = [], loading, hasGenerated,
                               {ref.title}
                             </div>
                           )}
-                          <div style={{ color: '#374151' }}>
+                          <div style={{ marginBottom: '8px', color: '#374151' }}>
                             <strong>Relevant Clause:</strong> "{ref.snippet || ref.text_snippet || 'Clause details retrieved from corpus.'}"
+                          </div>
+                          <div style={{ fontSize: '14px', color: '#1f2937', background: '#f3f4f6', padding: '8px 10px', borderRadius: '4px' }}>
+                            <strong>Reason Referenced:</strong> {ref.reason || 'Utilized for standard preamble and statutory authority alignment.'}
+                          </div>
+                          <div className="source-dropdown" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              className="source-dropdown-btn"
+                              onClick={(e) => {
+                                if (openDropdownIdx === idx) {
+                                  closeDropdown();
+                                  return;
+                                }
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setMenuAnchor({ top: rect.bottom + 4, left: rect.left });
+                                setOpenDropdownIdx(idx);
+                              }}
+                            >
+                              {t('search_view_source')}
+                            </button>
+                            {openDropdownIdx === idx && menuAnchor && createPortal(
+                              <div
+                                className="source-menu"
+                                style={{ position: 'fixed', top: menuAnchor.top, left: menuAnchor.left }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button onClick={(e) => { closeDropdown(); openSource(ref, idx, 'mr', e); }}>View Marathi OCR</button>
+                                <button onClick={(e) => { closeDropdown(); openSource(ref, idx, 'en', e); }}>View English OCR</button>
+                                <button onClick={(e) => { closeDropdown(); openOfficialPdf(ref, idx, e); }}>View Official Government Resolution</button>
+                              </div>,
+                              document.body
+                            )}
                           </div>
                         </div>
                       )}
@@ -228,6 +319,34 @@ export default function ReferencesCard({ references = [], loading, hasGenerated,
             </div>
           )}
         </div>
+      )}
+
+      {sourcePanel && (
+        <>
+          <div className="ocr-sidepanel-overlay" onClick={() => setSourcePanel(null)} />
+          <div className="ocr-sidepanel">
+            <div className="ocr-sidepanel-header">
+              <div>
+                <h2>{sourcePanel.ref.title || `GR ${sourcePanel.ref.gr_id}`}</h2>
+                <div className="ocr-sidepanel-meta">
+                  {sourcePanel.ref.department} · <span className="mono">{sourcePanel.ref.gr_id}</span>
+                  {sourcePanel.ref.issued_on ? ` · ${sourcePanel.ref.issued_on}` : ''}
+                </div>
+              </div>
+              <button className="ocr-sidepanel-close" onClick={() => setSourcePanel(null)}>×</button>
+            </div>
+            <div className="ocr-sidepanel-content">
+              {sourcePanel.loading ? (
+                <div style={{ textAlign: 'center', marginTop: '40px' }}>
+                  <div className="big"><span className="spinner" /></div>
+                  <p>Loading GR text...</p>
+                </div>
+              ) : (
+                sourcePanel.text
+              )}
+            </div>
+          </div>
+        </>
       )}
     </div>
   );

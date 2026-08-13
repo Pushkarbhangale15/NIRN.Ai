@@ -110,6 +110,7 @@ async def create_draft_with_analysis(
     content_plain: Optional[str],
     department: str,
     brief: Optional[str],
+    subject_line: Optional[str] = None,
     conflicts: Sequence[dict] = (),
     references: Sequence[dict] = (),
 ) -> GeneratedDraft:
@@ -130,6 +131,7 @@ async def create_draft_with_analysis(
         content_plain=content_plain,
         department=department,
         brief=brief,
+        subject_line=subject_line,
         gr_number=gr_number,
         status=DraftStatus.DRAFT,
     )
@@ -141,6 +143,21 @@ async def create_draft_with_analysis(
 
     await session.flush()
     return draft
+
+
+def _parse_source_gr_date(raw) -> Optional[date]:
+    """source_gr_date is a Date column; asyncpg needs a real date object, not a
+    string -- callers upstream (retrieval, the LLM verifier) only ever have an
+    ISO-ish string (or nothing) available. Defensive: unparseable/missing -> None
+    rather than failing the whole conflict insert over a display-only field."""
+    if not raw:
+        return None
+    if isinstance(raw, date):
+        return raw
+    try:
+        return date.fromisoformat(str(raw)[:10])
+    except ValueError:
+        return None
 
 
 async def _insert_conflicts(session: AsyncSession, draft_id: uuid.UUID, conflicts: Sequence[dict]) -> list["DraftConflict"]:
@@ -157,11 +174,13 @@ async def _insert_conflicts(session: AsyncSession, draft_id: uuid.UUID, conflict
             source_clause_ref=c.get("source_clause_ref"),
             conflicting_gr_id=c.get("conflicting_gr_id"),
             source_gr_title=c.get("source_gr_title"),
-            source_gr_date=c.get("source_gr_date"),
+            source_gr_date=_parse_source_gr_date(c.get("source_gr_date")),
             severity=c.get("severity", "medium"),
             justification=c["justification"],
             detected_by=c.get("detected_by", "llm_verifier"),
             source_ocr_low_confidence=c.get("source_ocr_low_confidence", False),
+            relation=c.get("relation"),
+            recommendation=c.get("recommendation"),
         )
         session.add(row)
         rows.append(row)
