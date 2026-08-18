@@ -100,8 +100,13 @@ export default function ReferencesCard({ references = [], loading, hasGenerated,
     );
   }
 
+  // Real backend data vs. the hardcoded demonstration fallback below — used
+  // to gate the similarity score display so fabricated demo scores never
+  // render as if they were real.
+  const hasRealData = references.length > 0;
+
   // Demonstration references if live backend returned empty list
-  const displayRefs = references.length > 0 ? references : [
+  const displayRefs = hasRealData ? references : [
     {
       gr_id: "202305151230456101",
       department: "Higher & Technical Education",
@@ -248,6 +253,19 @@ export default function ReferencesCard({ references = [], loading, hasGenerated,
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        {hasRealData && typeof ref.score === 'number' && (
+                          <span style={{
+                            fontSize: '11px',
+                            fontWeight: 'bold',
+                            background: '#eff6ff',
+                            color: 'var(--blue)',
+                            padding: '2px 8px',
+                            borderRadius: '12px',
+                            border: '1px solid var(--blue)'
+                          }}>
+                            Similarity: {ref.score.toFixed(2)}
+                          </span>
+                        )}
                         <span style={{ fontSize: '14px', fontWeight: 'bold' }}>{isExpanded ? '−' : '+'}</span>
                       </div>
                     </div>

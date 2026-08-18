@@ -563,6 +563,9 @@ export default function Home() {
                             {h.issued_on ? ` · ${h.issued_on}` : ""}
                           </div>
                         </div>
+                        {typeof h.score === "number" && (
+                          <div className="hit-score">{h.score.toFixed(2)}</div>
+                        )}
                       </div>
                       <div className="ri-sub" style={{ marginTop: 10, fontSize: '14px', color: '#444' }}>{h.snippet}</div>
                       <div className="source-dropdown" onClick={(e) => e.stopPropagation()} style={{ marginTop: '12px', position: 'relative', display: 'inline-block' }}>
