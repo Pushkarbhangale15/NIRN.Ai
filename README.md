@@ -2,21 +2,23 @@
 
 > **NIRN.Ai** is an AI-powered Government Resolution (GR) drafting and alignment assistant, built around the Maharashtra Government Resolution corpus.
 
-It helps government officers draft new Government Resolutions, retrieve relevant existing GRs, detect cross-departmental policy conflicts, and resolve them — using Retrieval-Augmented Generation (RAG) over a 98,950+ GR corpus and a locally-run LLM.
+It helps government officers draft new Government Resolutions, retrieve relevant existing GRs, detect cross-departmental policy conflicts, and resolve them — using Retrieval-Augmented Generation (RAG) over a ~98,929-GR corpus and a locally-run LLM.
 
 ---
 
 ## ✨ Features
 
-- 📄 AI-assisted Government Resolution drafting with **Rich Text Editing (Tiptap)**
-- 🔍 Semantic search across the Maharashtra GR corpus
-- ⚠ Cross-departmental policy conflict detection (deterministic rule engine + LLM verification)
-- 🩹 One-click conflict **resolution** — revise a flagged clause, re-verify it clears, and persist the fix
-- 📎 Upload a GR as a text-based PDF/DOCX/TXT, or paste text directly, to check it against the corpus
+- 📄 AI-assisted Government Resolution drafting with **Rich Text Editing (Tiptap)**, with a **Stop** button to cancel an in-flight generation
+- 🔍 Semantic search across the Maharashtra GR corpus (FAISS + multilingual embeddings, cross-encoder reranking)
+- ⚠ Cross-departmental policy conflict detection (deterministic rule engine + LLM verification), with **possible-duplicate detection** surfaced separately from real conflicts
+- 🩹 One-click conflict **resolution** — revise a flagged clause, re-verify it clears, and persist the fix; batch-select multiple conflicts and duplicates to resolve, manually edit, or ignore together
+- 📎 Upload a GR as a text-based PDF/DOCX/TXT, or a **scanned image/PDF** (async OCR pipeline), to check it against the corpus
 - 📚 Automatic reference (citation) resolution against the corpus
-- 🌐 Bilingual support (Marathi & English) with optimized font rendering
-- 🔐 Officer/Admin authentication (JWT), draft history, and PDF/DOCX export
-- ⚡ Runs 100% offline: local Ollama LLM, local FAISS vector search, local PostgreSQL
+- ✅ MOP template-compliance checking and bilingual terminology mapping
+- 🔁 Three-tier approval workflow (Drafting Officer → Reviewing Officer → Approving Authority) with a full versioned audit trail and SHA-256 content-integrity verification
+- 🌐 Bilingual support (Marathi & English) with optimized font rendering, in both the editor and generated content
+- 🔐 Officer/Admin/Reviewer authentication (JWT), draft history, and PDF/DOCX export
+- ⚡ Runs fully offline by default: local Ollama LLM, local FAISS vector search, local PostgreSQL (a hosted Gemini API path is also supported as an alternative — see [docs/architecture.md](docs/architecture.md))
 
 ---
 
@@ -24,19 +26,21 @@ It helps government officers draft new Government Resolutions, retrieve relevant
 
 | Layer | Technology |
 |--------|------------|
-| Frontend | React, Vite, Tiptap, Framer Motion |
-| Backend | FastAPI, Uvicorn, SQLAlchemy (async) |
-| Database | PostgreSQL (officers/drafts/conflicts), SQLite (chat-session cache only) |
+| Frontend | React 18, Vite 6, Tiptap 3, Framer Motion, React Router |
+| Backend | FastAPI, Uvicorn, SQLAlchemy 2.0 (async, `asyncpg`) |
+| Database | PostgreSQL (officers/drafts/conflicts, via Alembic migrations), SQLite (a small standalone official-URL cache only) |
 | Embeddings | SentenceTransformers (`intfloat/multilingual-e5-base`) |
-| Vector Search | FAISS |
+| Vector Search | FAISS (IVF-SQ8 scalar-quantized index) |
+| Reranking | Cross-encoder (`BAAI/bge-reranker-v2-m3`), multilingual EN/Marathi |
 | Text chunking | LangChain text splitters |
-| LLM | Ollama (Gemma 3:4b), local and offline |
-| Dataset | Maharashtra Government Resolution corpus (~98,950 GRs) |
+| LLM | Ollama (local, offline — this deployment runs `gemma4:26b`) or Google Gemini (hosted, optional alternative) |
+| OCR ingestion | Tesseract + Poppler + OpenCV, for scanned GR uploads |
+| PDF export | `html2pdf.js` (client-side, browser-rendered for correct Devanagari glyphs) |
+| DOCX export | `python-docx` (server-side, Devanagari-safe fonts) |
+| Dataset | Maharashtra Government Resolution corpus (~98,929 GRs) |
 
-`torch`/`transformers`/`scikit-learn` appear in `requirements.txt` as
-transitive dependencies of `sentence-transformers` — they aren't imported
-directly by application code, so don't read them as separate architectural
-choices.
+`torch`/`transformers`/`scikit-learn`/`scipy` in `requirements.txt` are transitive dependencies of
+`sentence-transformers` and the reranker — not imported directly by application code.
 
 ---
 
@@ -44,20 +48,20 @@ choices.
 
 ```text
 NIRN PRASAD/
-├── backend/              # FastAPI app
-│   ├── conflict_detection/   # rule engine + LLM verifier
+├── backend/                  # FastAPI app
+│   ├── conflict_detection/   # rule engine + reranker + LLM verifier
 │   ├── db/                   # SQLAlchemy models + repositories (Postgres)
 │   ├── alembic/               # DB migrations
 │   ├── knowledge/            # government terminology/glossary loader
-│   ├── gr_assistant/         # corpus chunking / embedding / FAISS build tools
+│   ├── ocr_ingest/           # scanned GR OCR pipeline (Tesseract/OpenCV)
+│   ├── gr_assistant/         # corpus chunking / embedding tooling (dev-time, not imported by the app)
+│   ├── scripts/              # local Postgres provisioning
 │   ├── data/                  # FAISS index, chunks, glossary JSON (mostly gitignored)
-│   └── scripts/              # local Postgres provisioning
-├── frontend/             # React + Vite app
-├── docs/                 # architecture, API reference, viva handbook
-├── kaggle/               # notebook for a from-scratch corpus re-embed
-├── mahGRs-main/          # raw GR corpus (gitignored, not required at runtime)
+│   └── README.md             # backend internals: SQL conventions, auth model, seeded credentials
+├── frontend/                 # React + Vite app
+├── docs/                     # architecture, API reference, setup guide
+├── mahGRs-main/              # raw GR corpus (gitignored, not required at runtime)
 ├── requirements.txt
-├── SETUP.md              # full setup guide — start here
 └── README.md
 ```
 
@@ -65,9 +69,8 @@ NIRN PRASAD/
 
 ## 🚀 Quick Start
 
-Full instructions, including PostgreSQL setup, environment variables, and
-troubleshooting, are in **[SETUP.md](SETUP.md)** — read that first if this
-is a new machine. Short version:
+Full instructions, including PostgreSQL setup, environment variables, and troubleshooting, are in
+**[docs/setup.md](docs/setup.md)** — read that first on a new machine. Short version:
 
 ```bash
 git clone <repository-url>
@@ -81,12 +84,12 @@ pip install -r requirements.txt
 # Frontend
 cd frontend && npm install && cd ..
 
-# Postgres (see SETUP.md for the provisioning script + .env details)
+# Postgres — see backend/scripts/ for the provisioning script
 cp .env.example .env   # then edit DATABASE_URL / ALEMBIC_DATABASE_URL / JWT_SECRET
 cd backend && alembic upgrade head && python3 seed.py && cd ..
 
 # Ollama
-ollama pull gemma3:4b
+ollama pull gemma3:4b   # or the model you set as OLLAMA_MODEL in .env
 ```
 
 Then, in three terminals:
@@ -97,22 +100,18 @@ cd frontend && npm run dev
 ```
 
 Open **http://localhost:3000** and log in with the seeded admin account
-(`admin` / `NirnAdmin#2026` — see SETUP.md, change before any non-local use).
+(`admin` / `NirnAdmin#2026` — change before any non-local use).
 
 ---
 
 ## 🗃️ Search Index / Embeddings
 
-The FAISS index (`backend/data/index.faiss`, ~2.3 GB) and chunk store
-(`backend/data/chunks.pkl`, ~4.1 GB) are **not tracked in git** — too large,
-and rebuildable. See **[SETUP.md](SETUP.md) Step 5** for:
-- Downloading the prebuilt index (`python setup.py`, pulls from Google Drive).
-- Rebuilding locally from raw text (`python build_embeddings.py`, needs
-  `mahGRs-main/GRs`).
-- The from-scratch Kaggle rebuild (`kaggle/build_gr_index.ipynb`) — the
-  scripts under `backend/one_off_scripts/` are one-off migration tools
-  from this project's history, not a repeatable pipeline (see that
-  folder's own README.md; none of them are imported by the running app).
+The FAISS index (`backend/data/index.faiss`, ~2.3 GB) and chunk store (`backend/data/chunks.pkl`,
+~4.1 GB) are **not tracked in git** — too large, and not quickly rebuildable from source. See
+[docs/setup.md §0](docs/setup.md#0-before-you-start--the-one-thing-that-makes-or-breaks-this) for how
+to get them onto a new machine. The dev-time chunking/embedding scripts under
+`backend/gr_assistant/` and `backend/one_off_scripts/` are historical tooling, not a repeatable
+pipeline wired into the running app.
 
 ---
 
@@ -120,7 +119,7 @@ and rebuildable. See **[SETUP.md](SETUP.md) Step 5** for:
 
 | Document | Description |
 |----------|-------------|
-| [SETUP.md](SETUP.md) | Full setup guide — Postgres, `.env`, seeding, running, troubleshooting |
+| [docs/setup.md](docs/setup.md) | Full setup guide — Postgres, `.env`, seeding, running, troubleshooting |
+| [docs/architecture.md](docs/architecture.md) | System architecture: data model, conflict-detection pipeline, retrieval, LLM layer, OCR ingestion, approval workflow |
+| [docs/api.md](docs/api.md) | Full API route map (auth, drafts, conflicts, analysis, corpus, copilot, upload, export, workflow) |
 | [backend/README.md](backend/README.md) | Backend internals: SQL injection prevention conventions, auth model, seeded credentials |
-| [docs/architecture.md](docs/architecture.md) | System architecture diagram |
-| [docs/api.md](docs/api.md) | API route map (auth, drafts, conflicts, admin) |
