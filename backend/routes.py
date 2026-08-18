@@ -808,7 +808,7 @@ async def run_conflict_detection(
     draft_lang = "mr" if draft.language == Language.MARATHI else "en"
 
     retrieval_trace: List[ClauseRetrievalTrace] = []
-    report_items = detect_cross_department_conflicts(
+    report_items = await detect_cross_department_conflicts(
         draft.body_text, draft_language=draft_lang, trace=retrieval_trace
     )
     report_items = [item for item in report_items
@@ -1318,13 +1318,13 @@ def copilot_explain_clause(payload: ClauseExplanationRequest) -> ClauseExplanati
 
 
 @router.post("/api/conflicts/detect", response_model=List[ConflictReportItem], tags=["conflicts"])
-def detect_conflicts_endpoint(payload: DraftCreate) -> List[ConflictReportItem]:
+async def detect_conflicts_endpoint(payload: DraftCreate) -> List[ConflictReportItem]:
     """
     Accepts a draft GR and returns a cross-departmental structured conflict report
     using the modular rule-engine and LLM two-stage pipeline.
     """
     draft_lang = "mr" if payload.language == Language.MARATHI else "en"
-    return detect_cross_department_conflicts(payload.body_text, draft_language=draft_lang)
+    return await detect_cross_department_conflicts(payload.body_text, draft_language=draft_lang)
 
 
 MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024  # 20 MB

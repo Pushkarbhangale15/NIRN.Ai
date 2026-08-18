@@ -11,6 +11,7 @@ Rate-limit strategy (in order of priority):
                          jittered back-off before falling back to mock.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -271,6 +272,141 @@ def _call_ollama(system_prompt: str, user_message: str, response_schema: Optiona
         settings.OLLAMA_BASE_URL, _OLLAMA_RETRIES + 1, last_exc,
     )
     return get_mock_response(system_prompt, user_message), False
+
+
+# =====================================================================
+# Async call path — used by conflict-detection's bounded-concurrency
+# batch (see conflict_detection/__init__.py). A separate async twin
+# rather than making _call_ollama itself async, so the existing
+# synchronous callers (draft generation, terminology mapping, the
+# single-clause resolve/re-verify route) are completely untouched.
+#
+# One httpx.AsyncClient is created lazily and reused for the lifetime
+# of the process (module-level singleton) -- connection pooling across
+# every concurrent conflict-verification call, not just within one
+# draft's batch. Only the Ollama path gets a real async implementation;
+# the Gemini path's existing call_model() is delegated to via a worker
+# thread (asyncio.to_thread) so its retry/rate-limit/cache logic is
+# reused byte-for-byte rather than duplicated.
+# =====================================================================
+
+_async_client: Optional["httpx.AsyncClient"] = None
+_async_client_lock = asyncio.Lock()
+
+
+async def _get_async_client() -> "httpx.AsyncClient":
+    global _async_client
+    if _async_client is None:
+        async with _async_client_lock:
+            if _async_client is None:
+                _async_client = httpx.AsyncClient()
+    return _async_client
+
+
+async def _call_ollama_async(
+    system_prompt: str,
+    user_message: str,
+    response_schema: Optional[dict] = None,
+    client: Optional["httpx.AsyncClient"] = None,
+) -> tuple[str, bool]:
+    """
+    Async twin of _call_ollama — identical request shape, identical timeout
+    (120.0s), identical retry-on-ConnectError behavior (2 retries, 1.5s
+    delay -- via asyncio.sleep instead of time.sleep so it doesn't block
+    the event loop / sibling concurrent calls), and identical mock
+    fallback on exhausted retries or any other exception. Only the
+    transport (a shared AsyncClient instead of a one-off sync client) and
+    the sleep primitive differ.
+    """
+    url = f"{settings.OLLAMA_BASE_URL}/api/chat"
+    need_json = "json" in system_prompt.lower() and "drafting officer" not in system_prompt.lower()
+    payload: dict = {
+        "model": settings.OLLAMA_MODEL,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user",   "content": user_message},
+        ],
+        "stream": False,
+    }
+    if response_schema is not None:
+        payload["format"] = response_schema
+    elif need_json:
+        payload["format"] = "json"
+
+    _OLLAMA_RETRIES = 2
+    _OLLAMA_RETRY_DELAY = 1.5
+
+    active_client = client if client is not None else await _get_async_client()
+
+    last_exc: Optional[Exception] = None
+    call_start = time.monotonic()
+    for attempt in range(_OLLAMA_RETRIES + 1):
+        try:
+            response = await active_client.post(url, json=payload, timeout=120.0)
+            response.raise_for_status()
+            text = response.json()["message"]["content"]
+            logger.info(
+                "Ollama async call finished in %.2fs (attempt %d)",
+                time.monotonic() - call_start, attempt + 1,
+            )
+            return text, True
+        except httpx.ConnectError as exc:
+            last_exc = exc
+            if attempt < _OLLAMA_RETRIES:
+                logger.warning(
+                    "Cannot connect to Ollama at %s (attempt %d/%d) — retrying in %.1fs",
+                    settings.OLLAMA_BASE_URL, attempt + 1, _OLLAMA_RETRIES + 1, _OLLAMA_RETRY_DELAY,
+                )
+                await asyncio.sleep(_OLLAMA_RETRY_DELAY)
+                continue
+        except Exception as exc:
+            last_exc = exc
+            break
+
+    logger.error(
+        "Cannot connect to Ollama at %s after %d attempt(s) — is it running? "
+        "Start it with: ollama serve (error: %s)",
+        settings.OLLAMA_BASE_URL, _OLLAMA_RETRIES + 1, last_exc,
+    )
+    return get_mock_response(system_prompt, user_message), False
+
+
+async def _call_model_raw_async(
+    system_prompt: str,
+    user_message: str,
+    response_schema: Optional[dict] = None,
+    client: Optional["httpx.AsyncClient"] = None,
+) -> str:
+    """
+    Async twin of _call_model_raw. Ollama gets a genuine async implementation
+    (see _call_ollama_async); every other provider falls through to the
+    existing, unmodified synchronous call_model() run in a worker thread, so
+    non-Ollama behavior is guaranteed identical (same function, not a copy).
+    """
+    provider = (os.getenv("LLM_PROVIDER") or settings.LLM_PROVIDER).lower()
+
+    if provider != "ollama":
+        return await asyncio.to_thread(_call_model_raw, system_prompt, user_message, response_schema)
+
+    cached = _cache.get(provider, system_prompt, user_message)
+    if cached is not None:
+        return cached
+    text, is_real = await _call_ollama_async(system_prompt, user_message, response_schema, client)
+    if is_real:
+        _cache.set(provider, system_prompt, user_message, text)
+    return text
+
+
+async def call_model_async(
+    system_prompt: str,
+    user_message: str,
+    response_schema: Optional[dict] = None,
+    client: Optional["httpx.AsyncClient"] = None,
+) -> str:
+    raw = await _call_model_raw_async(system_prompt, user_message, response_schema, client)
+    if raw:
+        return sanitize_llm_text(raw)
+    return raw
 
 
 # Regex matching CJK / Chinese / Japanese / Korean / Cyrillic scripts

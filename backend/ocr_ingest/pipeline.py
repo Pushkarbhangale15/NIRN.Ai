@@ -113,7 +113,7 @@ async def run_ocr_pipeline(upload_id: uuid.UUID) -> None:
 
         # The existing, unmodified conflict-detection pipeline -- same
         # function typed drafts use via /api/analysis/{draft_id}/conflicts.
-        report_items = detect_cross_department_conflicts(cleaned_text, draft_language=draft_language)
+        report_items = await detect_cross_department_conflicts(cleaned_text, draft_language=draft_language)
         report_items = [item for item in report_items if item.confidence >= settings.CONFLICT_CONFIDENCE_FLOOR]
 
         # Correlate each conflict's source clause against the low-confidence

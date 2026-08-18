@@ -1,5 +1,7 @@
+import asyncio
 import logging
 import re
+import time
 from typing import List, Optional
 
 import retrieval
@@ -7,10 +9,20 @@ from config import settings
 
 from .models import ClauseRetrievalTrace, ConflictReportItem, RetrievalCandidateTrace
 from .rule_engine import check_deterministic_conflicts, _RULES_CONFIG
-from .llm_verifier import verify_conflict_with_llm
+from .llm_verifier import verify_conflict_with_llm, verify_conflict_with_llm_async
 from .reranker import rerank_candidates
 
 logger = logging.getLogger("nirn.conflict_detection")
+
+# Empirically-derived safe concurrency bound for the conflict-verification LLM
+# batch (see the 2026-08-18 parallelization grounding pass): the remote Ollama
+# host showed near-full overlap at 2 concurrent decode streams but clear
+# queuing drift by 3, so this is a measured ceiling, not a theoretical one.
+# Server-side OLLAMA_NUM_PARALLEL is not configurable from here (remote,
+# third-party-operated host, no infra access) -- this is the only lever
+# actually available client-side. Raise only with new evidence from the
+# batch-timing logs this module emits (see _run_verification_batch).
+_CONFLICT_VERIFY_CONCURRENCY = 2
 
 # Categories whose existing rules_config.json keyword lists double as a cheap signal for
 # "this clause is likely high-value" when picking which clauses get the limited LLM budget
@@ -193,7 +205,65 @@ def _priority_score(clause: str) -> int:
     return score
 
 
-def detect_cross_department_conflicts(
+async def _run_verification_batch(pending_tasks: List[dict]) -> List[Optional[ConflictReportItem]]:
+    """
+    Runs every pending LLM-verification task for one draft concurrently,
+    bounded by _CONFLICT_VERIFY_CONCURRENCY (asyncio.Semaphore) instead of
+    the old one-at-a-time sequential loop. Only the DISPATCH changes here --
+    which clauses/candidates are verified, and with what prompt, is decided
+    entirely before this function is called (see detect_cross_department_conflicts).
+
+    asyncio.gather preserves input order in its output regardless of which
+    call finishes first, so llm_results[i] always corresponds to
+    pending_tasks[i] -- this is what lets the caller splice results back
+    into the exact same conflict ordering the old sequential loop produced.
+
+    return_exceptions=True is a safety net, not an expected path:
+    verify_conflict_with_llm_async already catches every exception itself
+    and returns None (identical to the sync version), so nothing here
+    should normally raise -- but if something truly unexpected does, one
+    candidate's failure must not cancel/lose the other 35 concurrent calls.
+    """
+    if not pending_tasks:
+        return []
+
+    semaphore = asyncio.Semaphore(_CONFLICT_VERIFY_CONCURRENCY)
+
+    async def _run_one(task_kwargs: dict, task_index: int) -> Optional[ConflictReportItem]:
+        async with semaphore:
+            call_start = time.monotonic()
+            result = await verify_conflict_with_llm_async(**task_kwargs)
+            logger.info(
+                "Conflict-verification LLM call %d/%d finished in %.2fs",
+                task_index + 1, len(pending_tasks), time.monotonic() - call_start,
+            )
+            return result
+
+    batch_start = time.monotonic()
+    raw_results = await asyncio.gather(
+        *[_run_one(kwargs, i) for i, kwargs in enumerate(pending_tasks)],
+        return_exceptions=True,
+    )
+    batch_elapsed = time.monotonic() - batch_start
+    logger.info(
+        "Conflict-verification batch: %d call(s), concurrency=%d, total wall-clock %.2fs "
+        "(vs. an estimated %.2fs if run fully sequentially at the same per-call rate)",
+        len(pending_tasks), _CONFLICT_VERIFY_CONCURRENCY, batch_elapsed,
+        batch_elapsed * _CONFLICT_VERIFY_CONCURRENCY,
+    )
+
+    results: List[Optional[ConflictReportItem]] = []
+    for i, r in enumerate(raw_results):
+        if isinstance(r, Exception):
+            logger.error("Conflict-verification LLM call %d/%d raised unexpectedly: %s",
+                         i + 1, len(pending_tasks), r)
+            results.append(None)
+        else:
+            results.append(r)
+    return results
+
+
+async def detect_cross_department_conflicts(
     body_text: str,
     draft_language: Optional[str] = None,
     trace: Optional[List[ClauseRetrievalTrace]] = None,
@@ -215,12 +285,26 @@ def detect_cross_department_conflicts(
     (including boilerplate-skipped ones and clauses outside the LLM budget) -- observability
     only, does not change return value/type or any retrieval/filtering behavior. Pass a list
     to opt in; existing callers that don't pass one are completely unaffected.
+
+    Async since 2026-08-18: retrieval, reranking, and the rule engine (Stage 1) are still run
+    fully synchronously and in the exact same per-clause order as before -- nothing about
+    WHICH clauses/candidates get selected or how they're scored has changed. Only Stage 2 (LLM
+    verification) is now dispatched as one bounded-concurrency batch across the whole draft
+    instead of one blocking call at a time; see _run_verification_batch. Every LLM-eligible
+    candidate is recorded as a ('llm', task_index) slot in `sequence`, in the exact order the
+    old sequential loop would have reached it, so the final `conflicts` list this function
+    returns is ordered identically to before -- concurrency changes timing, not results.
     """
     clauses = _extract_operative_clauses(body_text)
     if not clauses:
         return []
 
-    conflicts: List[ConflictReportItem] = []
+    # Ordered record of every conflict decision, in the exact order the old
+    # sequential loop would have appended to `conflicts` -- either a resolved
+    # rule-engine conflict, or a placeholder pointing at an LLM task to be
+    # resolved after the concurrent batch runs (see _run_verification_batch).
+    sequence: List[tuple] = []
+    pending_tasks: List[dict] = []
 
     # MAX_CLAUSES_FOR_LLM is now a safety ceiling (see config.py), not a
     # coverage budget -- every clause is LLM-eligible unless a draft is
@@ -334,13 +418,20 @@ def detect_cross_department_conflicts(
                 ))
 
             if det_conflict:
-                conflicts.append(det_conflict)
+                sequence.append(("rule", det_conflict))
                 continue
 
             if not would_be_llm_eligible:
                 continue
 
-            llm_conflict = verify_conflict_with_llm(
+            # Defer the actual call -- register this candidate's args and record
+            # its position in `sequence` now (preserving the original ordering),
+            # then dispatch every deferred candidate across the whole draft as one
+            # bounded-concurrency batch after all clauses have been scanned (see
+            # _run_verification_batch below). Same call, same arguments as the old
+            # verify_conflict_with_llm(...) call this replaces -- only deferred.
+            task_index = len(pending_tasks)
+            pending_tasks.append(dict(
                 draft_clause=clause,
                 matched_gr_id=hit.gr_id,
                 matched_gr_title=hit.title,
@@ -349,10 +440,8 @@ def detect_cross_department_conflicts(
                 cited_references=hit.cited_references,
                 matched_department=hit.department,
                 source_url=hit.source_url,
-            )
-
-            if llm_conflict:
-                conflicts.append(llm_conflict)
+            ))
+            sequence.append(("llm", task_index))
 
         if trace is not None:
             distinct_ratio = (
@@ -370,5 +459,22 @@ def detect_cross_department_conflicts(
                 distinct_candidate_ratio=distinct_ratio,
                 candidates=candidate_traces,
             ))
+
+    # Every clause has now been scanned (rule engine already resolved, trace
+    # already fully built -- neither depends on LLM output). Run every
+    # deferred LLM-eligible candidate across the whole draft as one
+    # bounded-concurrency batch, then walk `sequence` in its original order
+    # to assemble the exact same conflicts list the old sequential loop
+    # would have produced, just without blocking on each call one at a time.
+    llm_results = await _run_verification_batch(pending_tasks)
+
+    conflicts: List[ConflictReportItem] = []
+    for kind, payload in sequence:
+        if kind == "rule":
+            conflicts.append(payload)
+        else:  # "llm"
+            llm_conflict = llm_results[payload]
+            if llm_conflict:
+                conflicts.append(llm_conflict)
 
     return conflicts

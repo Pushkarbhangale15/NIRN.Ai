@@ -1,6 +1,9 @@
 import json
 import re
-from typing import List, Optional
+from typing import List, Optional, Tuple
+
+import httpx
+
 import llm
 from .models import ConflictReportItem
 
@@ -22,19 +25,21 @@ VALID_SEVERITIES = ["Low", "Medium", "High", "Critical"]
 # One-step downgrade used when the deterministic post-processing rule fires.
 _SEVERITY_DOWNGRADE = {"Critical": "Medium", "High": "Low", "Medium": "Low", "Low": "Low"}
 
-def verify_conflict_with_llm(
+def _build_verifier_prompt(
     draft_clause: str,
     matched_gr_id: str,
     matched_gr_title: str,
     matched_clause: str,
     matched_gr_date: Optional[str] = None,
     cited_references: Optional[List[str]] = None,
-    matched_department: Optional[str] = None,
-    source_url: Optional[str] = None,
-) -> Optional[ConflictReportItem]:
+) -> Tuple[str, str]:
     """
-    Sends the draft and matched clause to the LLM verification layer
-    to check for semantic or ambiguous conflicts.
+    Builds the (system_prompt, user_msg) pair sent to the LLM for one
+    candidate verification. Pulled out of verify_conflict_with_llm as a
+    pure function -- unchanged prompt text/logic, just extracted so both
+    the sync and async call paths (verify_conflict_with_llm /
+    verify_conflict_with_llm_async) build the exact same prompt instead
+    of two copies that could drift.
     """
     system_prompt = (
         "You are an expert legal policy checker for the Government of Maharashtra.\n"
@@ -177,8 +182,30 @@ def verify_conflict_with_llm(
             "an earlier rule — do not treat it as a conflict on its own."
         )
 
+    return system_prompt, user_msg
+
+
+def _parse_verifier_reply(
+    raw_reply: str,
+    draft_clause: str,
+    matched_gr_id: str,
+    matched_gr_title: str,
+    matched_clause: str,
+    matched_gr_date: Optional[str],
+    matched_department: Optional[str],
+    source_url: Optional[str],
+) -> Optional[ConflictReportItem]:
+    """
+    Parses one raw LLM reply into a ConflictReportItem (or None). Pulled out
+    of verify_conflict_with_llm as a pure function, unchanged logic -- see
+    _build_verifier_prompt's docstring for why (shared by the sync and
+    async call paths).
+    """
+    matched_gr_label = f"{matched_gr_id}: {matched_gr_title}"
+    if matched_gr_date:
+        matched_gr_label += f" (dated {matched_gr_date})"
+
     try:
-        raw_reply = llm.call_model(system_prompt, user_msg)
         parsed = llm.parse_json_reply(raw_reply)
         if not parsed or not isinstance(parsed, dict):
             return None
@@ -291,3 +318,69 @@ def verify_conflict_with_llm(
     except Exception as e:
         print(f"LLM Conflict Verifier error: {e}")
         return None
+
+
+def verify_conflict_with_llm(
+    draft_clause: str,
+    matched_gr_id: str,
+    matched_gr_title: str,
+    matched_clause: str,
+    matched_gr_date: Optional[str] = None,
+    cited_references: Optional[List[str]] = None,
+    matched_department: Optional[str] = None,
+    source_url: Optional[str] = None,
+) -> Optional[ConflictReportItem]:
+    """
+    Sends the draft and matched clause to the LLM verification layer
+    to check for semantic or ambiguous conflicts. Synchronous -- used by
+    the single-clause resolve/re-verify route and by anything else calling
+    one candidate at a time. See verify_conflict_with_llm_async for the
+    batch/concurrent path used by conflict_detection.detect_cross_department_conflicts.
+    """
+    system_prompt, user_msg = _build_verifier_prompt(
+        draft_clause, matched_gr_id, matched_gr_title, matched_clause,
+        matched_gr_date, cited_references,
+    )
+    try:
+        raw_reply = llm.call_model(system_prompt, user_msg)
+    except Exception as e:
+        print(f"LLM Conflict Verifier error: {e}")
+        return None
+    return _parse_verifier_reply(
+        raw_reply, draft_clause, matched_gr_id, matched_gr_title, matched_clause,
+        matched_gr_date, matched_department, source_url,
+    )
+
+
+async def verify_conflict_with_llm_async(
+    draft_clause: str,
+    matched_gr_id: str,
+    matched_gr_title: str,
+    matched_clause: str,
+    matched_gr_date: Optional[str] = None,
+    cited_references: Optional[List[str]] = None,
+    matched_department: Optional[str] = None,
+    source_url: Optional[str] = None,
+    client: Optional[httpx.AsyncClient] = None,
+) -> Optional[ConflictReportItem]:
+    """
+    Async twin of verify_conflict_with_llm, for conflict_detection's bounded-
+    concurrency batch. Builds the identical prompt (_build_verifier_prompt)
+    and parses the reply with the identical logic (_parse_verifier_reply) --
+    the only difference from the sync path is awaiting llm.call_model_async
+    instead of calling llm.call_model, so results are guaranteed identical
+    for an identical raw LLM reply.
+    """
+    system_prompt, user_msg = _build_verifier_prompt(
+        draft_clause, matched_gr_id, matched_gr_title, matched_clause,
+        matched_gr_date, cited_references,
+    )
+    try:
+        raw_reply = await llm.call_model_async(system_prompt, user_msg, client=client)
+    except Exception as e:
+        print(f"LLM Conflict Verifier error: {e}")
+        return None
+    return _parse_verifier_reply(
+        raw_reply, draft_clause, matched_gr_id, matched_gr_title, matched_clause,
+        matched_gr_date, matched_department, source_url,
+    )
