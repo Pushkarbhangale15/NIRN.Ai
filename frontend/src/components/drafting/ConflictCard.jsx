@@ -89,6 +89,12 @@ export default function ConflictCard({
   const activeConflicts = conflicts.filter(c => !c.is_dismissed && c.relation !== 'redundant');
   const redundantItems = conflicts.filter(c => !c.is_dismissed && c.relation === 'redundant');
   const dismissedConflicts = conflicts.filter(c => c.is_dismissed);
+  // Selection (checkbox) spans both groups -- Resolve/Edit/Ignore are all available for a
+  // possible-duplicate item too, same as a real conflict (the /resolve LLM call's
+  // "defer_to_existing" strategy in particular reads naturally on a duplicate: it
+  // subordinates the clause to the existing GR rather than framing a rewrite around a
+  // contradiction).
+  const selectableConflicts = [...activeConflicts, ...redundantItems];
 
   const resolvableConflicts = activeConflicts.filter(c => c.conflict_id);
   const allResolved = resolvableConflicts.length > 0 &&
@@ -98,7 +104,7 @@ export default function ConflictCard({
     if (generatingFull) return;
     setGeneratingFull(true);
     try {
-      const { blob, filename } = await generateConflictPDF(draftText, activeConflicts, {
+      const { blob, filename } = await generateConflictPDF(draftText, selectableConflicts, {
         ...metadata,
         reportType: 'full',
         templateIssues,
@@ -225,27 +231,14 @@ export default function ConflictCard({
             <div style={{ textAlign: 'center', padding: '20px' }}>
               <span className="spinner" /> <span style={{ fontSize: '14px' }}>Cross-referencing 98,950+ GRs across departments...</span>
             </div>
-          ) : activeConflicts.length === 0 ? (
-            <div style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: '12px',
-              padding: '16px',
-              borderRadius: '8px',
-              background: '#f0fdf4',
-              border: '2px solid #bbf7d0',
-              color: '#166534'
-            }}>
-              <span style={{ fontSize: '20px', fontWeight: 'bold' }}>✓</span>
-              <div>
-                <div style={{ fontWeight: 'bold', fontSize: '15px', marginBottom: '4px' }}>No Conflicts Detected</div>
-                <div style={{ fontSize: '13.5px', lineHeight: '1.4', color: '#14532d' }}>
-                  This draft is fully aligned with all existing Maharashtra Government policies. No policy overlaps or clashing instructions were found.
-                </div>
-              </div>
-            </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {/* Action row and selection toolbar are keyed off "is there anything
+                  to act on" (conflicts OR duplicates), not activeConflicts alone --
+                  a duplicate-only draft (0 real conflicts) must still be able to
+                  select/resolve/edit/ignore its duplicates, not just be told
+                  "No Conflicts Detected" with no way to act on what IS there. */}
+              {(activeConflicts.length > 0 || redundantItems.length > 0) && (
               <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
@@ -307,85 +300,117 @@ export default function ConflictCard({
                   </button>
                 )}
               </div>
+              )}
 
               {selectedIds.size > 0 && (
                 <div style={{
                   display: 'flex',
-                  gap: '10px',
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                  padding: '10px 14px',
+                  flexDirection: 'column',
+                  gap: '12px',
+                  padding: '14px 16px',
                   background: '#eff6ff',
                   border: '2px solid var(--ink)',
                   borderRadius: '8px'
                 }}>
-                  <span style={{ fontSize: '13.5px', fontWeight: 'bold', color: 'var(--ink)', marginRight: '4px' }}>
-                    {selectedIds.size} selected
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onResolveSelected && onResolveSelected(activeConflicts.filter(c => selectedIds.has(c.conflict_id)))}
-                    disabled={resolvingSelected}
-                    style={{
-                      display: 'inline-flex', alignItems: 'center', gap: '6px',
-                      padding: '9px 14px', fontSize: '13px', fontWeight: 700,
-                      background: '#16a34a', color: '#fff', border: '1.5px solid var(--ink)',
-                      borderRadius: '6px', cursor: resolvingSelected ? 'wait' : 'pointer',
-                      opacity: resolvingSelected ? 0.7 : 1
-                    }}
-                  >
-                    <IconCheckCircle />
-                    {resolvingSelected
-                      ? `Resolving...${resolveSelectedProgress ? ` (${resolveSelectedProgress.done}/${resolveSelectedProgress.total})` : ''}`
-                      : 'Resolve Selected'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const only = activeConflicts.find(c => selectedIds.has(c.conflict_id));
-                      if (only && onManualEditSelected) {
-                        onManualEditSelected(only);
-                        setSelectedIds(new Set());
-                      }
-                    }}
-                    disabled={selectedIds.size !== 1}
-                    title={selectedIds.size !== 1 ? 'Select exactly one conflict to manually edit' : undefined}
-                    style={{
-                      display: 'inline-flex', alignItems: 'center', gap: '6px',
-                      padding: '9px 14px', fontSize: '13px', fontWeight: 700,
-                      background: selectedIds.size === 1 ? '#f59e0b' : '#d1d5db',
-                      color: '#fff', border: '1.5px solid var(--ink)',
-                      borderRadius: '6px', cursor: selectedIds.size === 1 ? 'pointer' : 'not-allowed',
-                      opacity: selectedIds.size === 1 ? 1 : 0.7
-                    }}
-                  >
-                    ✎ Manually Edit Selected
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onIgnoreSelected && onIgnoreSelected(activeConflicts.filter(c => selectedIds.has(c.conflict_id)))}
-                    disabled={ignoringSelected}
-                    style={{
-                      display: 'inline-flex', alignItems: 'center', gap: '6px',
-                      padding: '9px 14px', fontSize: '13px', fontWeight: 700,
-                      background: '#6b7280', color: '#fff', border: '1.5px solid var(--ink)',
-                      borderRadius: '6px', cursor: ignoringSelected ? 'wait' : 'pointer',
-                      opacity: ignoringSelected ? 0.7 : 1
-                    }}
-                  >
-                    ✕ {ignoringSelected ? 'Ignoring...' : 'Ignore Selected'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedIds(new Set())}
-                    style={{
-                      marginLeft: 'auto', padding: '9px 14px', fontSize: '13px', fontWeight: 600,
-                      background: 'transparent', color: 'var(--ink)', border: '1.5px solid var(--ink)',
-                      borderRadius: '6px', cursor: 'pointer'
-                    }}
-                  >
-                    Clear selection
-                  </button>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{
+                      fontSize: '13px',
+                      fontWeight: 'bold',
+                      color: '#fff',
+                      background: 'var(--ink)',
+                      padding: '3px 10px',
+                      borderRadius: '12px'
+                    }}>
+                      {selectedIds.size} selected
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIds(new Set())}
+                      style={{
+                        padding: '6px 12px', fontSize: '12.5px', fontWeight: 600,
+                        background: 'transparent', color: 'var(--ink)', border: '1.5px solid var(--ink)',
+                        borderRadius: '6px', cursor: 'pointer'
+                      }}
+                    >
+                      Clear selection
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      onClick={() => onResolveSelected && onResolveSelected(selectableConflicts.filter(c => selectedIds.has(c.conflict_id)))}
+                      disabled={resolvingSelected}
+                      style={{
+                        display: 'inline-flex', alignItems: 'center', gap: '6px',
+                        padding: '9px 14px', fontSize: '13px', fontWeight: 700,
+                        background: '#16a34a', color: '#fff', border: '1.5px solid var(--ink)',
+                        borderRadius: '6px', cursor: resolvingSelected ? 'wait' : 'pointer',
+                        opacity: resolvingSelected ? 0.7 : 1
+                      }}
+                    >
+                      <IconCheckCircle />
+                      {resolvingSelected
+                        ? `Resolving...${resolveSelectedProgress ? ` (${resolveSelectedProgress.done}/${resolveSelectedProgress.total})` : ''}`
+                        : 'Resolve Selected'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const only = selectableConflicts.find(c => selectedIds.has(c.conflict_id));
+                        if (only && onManualEditSelected) {
+                          onManualEditSelected(only);
+                          setSelectedIds(new Set());
+                        }
+                      }}
+                      disabled={selectedIds.size !== 1}
+                      title={selectedIds.size !== 1 ? 'Select exactly one conflict to manually edit' : undefined}
+                      style={{
+                        display: 'inline-flex', alignItems: 'center', gap: '6px',
+                        padding: '9px 14px', fontSize: '13px', fontWeight: 700,
+                        background: selectedIds.size === 1 ? 'var(--blue)' : '#d1d5db',
+                        color: '#fff', border: '1.5px solid var(--ink)',
+                        borderRadius: '6px', cursor: selectedIds.size === 1 ? 'pointer' : 'not-allowed',
+                        opacity: selectedIds.size === 1 ? 1 : 0.7
+                      }}
+                    >
+                      ✎ Manually Edit Selected
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onIgnoreSelected && onIgnoreSelected(selectableConflicts.filter(c => selectedIds.has(c.conflict_id)))}
+                      disabled={ignoringSelected}
+                      style={{
+                        display: 'inline-flex', alignItems: 'center', gap: '6px',
+                        padding: '9px 14px', fontSize: '13px', fontWeight: 700,
+                        background: '#6b7280', color: '#fff', border: '1.5px solid var(--ink)',
+                        borderRadius: '6px', cursor: ignoringSelected ? 'wait' : 'pointer',
+                        opacity: ignoringSelected ? 0.7 : 1
+                      }}
+                    >
+                      ✕ {ignoringSelected ? 'Ignoring...' : 'Ignore Selected'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {activeConflicts.length === 0 && (
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '12px',
+                  padding: '16px',
+                  borderRadius: '8px',
+                  background: '#f0fdf4',
+                  border: '2px solid #bbf7d0',
+                  color: '#166534'
+                }}>
+                  <span style={{ fontSize: '20px', fontWeight: 'bold' }}>✓</span>
+                  <div>
+                    <div style={{ fontWeight: 'bold', fontSize: '15px', marginBottom: '4px' }}>No Conflicts Detected</div>
+                    <div style={{ fontSize: '13.5px', lineHeight: '1.4', color: '#14532d' }}>
+                      This draft is fully aligned with all existing Maharashtra Government policies. No policy overlaps or clashing instructions were found.
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -614,7 +639,9 @@ export default function ConflictCard({
               never blocks submission/download, and needs no dismissal to proceed. */}
           {!loading && redundantItems.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: activeConflicts.length > 0 ? '16px' : 0 }}>
-              {redundantItems.map((item, idx) => (
+              {redundantItems.map((item, idx) => {
+                const resolution = item.conflict_id ? resolvedInfo[item.conflict_id] : null;
+                return (
                 <div key={item.conflict_id || `redundant-${idx}`} style={{
                   border: '1.5px solid var(--yellow)',
                   borderRadius: '8px',
@@ -623,15 +650,63 @@ export default function ConflictCard({
                   boxShadow: '0 2px 0 var(--yellow)'
                 }}>
                   {/* WARN */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
+                    {item.conflict_id && (
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(item.conflict_id)}
+                        onChange={() => toggleSelected(item.conflict_id)}
+                        disabled={resolvingSelected || ignoringSelected}
+                        aria-label="Select this possible duplicate"
+                        style={{ width: '18px', height: '18px', cursor: 'pointer', accentColor: 'var(--ink)' }}
+                      />
+                    )}
                     <span style={{ fontSize: '16px' }}>⚠</span>
                     <span style={{ fontSize: '14.5px', fontWeight: 'bold', color: '#92400e' }}>
                       {isMr ? 'संभाव्य पुनरावृत्ती — तत्सम धोरण आधीच अस्तित्वात आहे' : 'Possible Duplicate — Similar Policy Already Exists'}
                     </span>
+                    {resolution && (
+                      <span style={{
+                        fontSize: '12px',
+                        fontWeight: 'bold',
+                        background: '#16a34a',
+                        color: '#fff',
+                        padding: '3px 10px',
+                        borderRadius: '12px',
+                        border: '1px solid var(--ink)'
+                      }}>
+                        ✓ {t('draft_resolved_badge')}
+                      </span>
+                    )}
                   </div>
 
-                  <div style={{ fontSize: '13.5px', color: '#78350f', fontStyle: 'italic', marginBottom: '10px' }}>
-                    "{item.draft_clause}"
+                  {resolution && (
+                    <div style={{
+                      fontSize: '13.5px',
+                      fontWeight: 'bold',
+                      background: '#f0fdf4',
+                      border: '1.5px solid #86efac',
+                      color: '#166534',
+                      padding: '8px 12px',
+                      borderRadius: '6px',
+                      marginBottom: '10px'
+                    }}>
+                      ✓ {t('draft_resolved_conflict_with')} {resolution.grLabel}
+                    </div>
+                  )}
+
+                  <div style={{ fontSize: '13.5px', color: '#78350f', marginBottom: '10px' }}>
+                    <span style={{ fontWeight: 'bold' }}>
+                      {resolution ? t('draft_updated_clause_text') : ''}
+                    </span>
+                    <div style={{ fontStyle: 'italic', marginTop: resolution ? '4px' : 0 }}>
+                      "{resolution ? resolution.revisedClause : item.draft_clause}"
+                    </div>
+                    {resolution && (
+                      <div style={{ fontSize: '12px', color: '#92400e', marginTop: '4px', fontStyle: 'italic' }}>
+                        {t('draft_original_clause_text')} "{resolution.originalClause}"
+                      </div>
+                    )}
                   </div>
 
                   {/* INFORM — gr_id, title, date inline, no dropdown */}
@@ -653,8 +728,48 @@ export default function ConflictCard({
                   }}>
                     <strong>{isMr ? 'सूचना: ' : 'Suggestion: '}</strong>{item.recommendation}
                   </div>
+
+                  {!resolution && item.resolution_status === 'attempted_still_conflicting' && (
+                    <div style={{ fontSize: '13px', fontWeight: 600, color: '#92400e', marginTop: '10px' }}>
+                      ⚠ {t('draft_still_conflicting')}
+                    </div>
+                  )}
+                  {!resolution && item.resolution_status === 'attempted_error' && (
+                    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--red)', marginTop: '10px' }}>
+                      ⚠ {t('draft_resolve_error')}
+                    </div>
+                  )}
+
+                  {!resolution && onResolveOne && item.conflict_id && (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '10px' }}>
+                      <button
+                        type="button"
+                        onClick={() => onResolveOne(item)}
+                        disabled={resolvingConflictId === item.conflict_id}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '7px 12px',
+                          minHeight: '32px',
+                          fontSize: '12.5px',
+                          fontWeight: 700,
+                          background: '#16a34a',
+                          color: '#fff',
+                          border: '1.5px solid var(--ink)',
+                          borderRadius: '6px',
+                          cursor: resolvingConflictId === item.conflict_id ? 'wait' : 'pointer',
+                          opacity: resolvingConflictId === item.conflict_id ? 0.7 : 1
+                        }}
+                      >
+                        <IconCheckCircle />
+                        {resolvingConflictId === item.conflict_id ? t('draft_resolving_conflicts') : t('draft_resolve_one')}
+                      </button>
+                    </div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -698,7 +813,7 @@ export default function ConflictCard({
                           Ignored
                         </span>
                         <span style={{ fontSize: '13px', fontWeight: 600, color: '#6b7280', textDecoration: 'line-through' }}>
-                          {item.conflict_type || 'Policy Conflict'}
+                          {item.relation === 'redundant' ? 'Possible Duplicate' : (item.conflict_type || 'Policy Conflict')}
                         </span>
                       </div>
                       <div style={{ fontSize: '13px', color: '#6b7280', marginBottom: '6px' }}>

@@ -67,6 +67,7 @@ export default function Draft() {
     error,
     activeReviewTab, setActiveReviewTab,
     handleGenerate,
+    handleCancelGenerate,
     handleReset,
     handleSaveDraft,
     handleSubmitForReview
@@ -126,7 +127,9 @@ export default function Draft() {
     // Skip conflicts the server already durably marked resolved (retrying
     // these would regenerate against stale original-clause text and fail
     // every time) and any that were ignored — dismissed conflicts are never
-    // auto-resolved.
+    // auto-resolved. Applies the same way to relation="redundant" items --
+    // resolving a duplicate runs the same reword/carve-out/defer-to-existing
+    // strategies as a real conflict.
     const resolvable = conflictsToResolve.filter(
       c => c.conflict_id && c.resolution_status !== "resolved" && !c.is_dismissed
     );
@@ -286,6 +289,7 @@ export default function Draft() {
             department={department}
             setDepartment={setDepartment}
             onGenerate={handleGenerate}
+            onCancel={handleCancelGenerate}
             loading={loading}
             onReset={handleReset}
           />

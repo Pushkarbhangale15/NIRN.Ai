@@ -69,8 +69,8 @@ export const api = {
   analyze: (draftId) =>
     request(`/api/analysis/${draftId}`, { method: "POST" }),
 
-  runFullAnalysis: (draftId) =>
-    request(`/api/analysis/${draftId}`, { method: "POST" }),
+  runFullAnalysis: (draftId, signal) =>
+    request(`/api/analysis/${draftId}`, { method: "POST", signal }),
 
   searchCorpus: (q, topK = 8) =>
     request(`/api/corpus/search?q=${encodeURIComponent(q)}&top_k=${topK}`),
@@ -85,10 +85,11 @@ export const api = {
     request(`/api/official-gr/${grId}?department=${encodeURIComponent(department)}&date=${encodeURIComponent(date)}&subject=${encodeURIComponent(subject)}`),
 
   // ── Copilot ──────────────────────────────────────────────────
-  copilotDraft: (prompt, language = "english", department = null) =>
+  copilotDraft: (prompt, language = "english", department = null, signal) =>
     request("/api/copilot/draft", {
       method: "POST",
       body: JSON.stringify({ prompt, language, department }),
+      signal,
     }),
 
   copilotCompare: (grId1, grId2) =>

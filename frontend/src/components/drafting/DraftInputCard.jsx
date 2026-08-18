@@ -64,6 +64,7 @@ export default function DraftInputCard({
   department,
   setDepartment,
   onGenerate,
+  onCancel,
   loading,
   onReset
 }) {
@@ -268,29 +269,51 @@ export default function DraftInputCard({
 
 
 
-          {/* Generate Action Button */}
-          <motion.button
-            whileTap={{ scale: 0.98 }}
-            type="button"
-            onClick={onGenerate}
-            disabled={loading || !prompt.trim() || !department}
-            style={{
-              width: '100%',
-              minHeight: '52px',
-              marginTop: '20px',
-              padding: '14px',
-              background: loading || !prompt.trim() || !department ? '#9ca3af' : 'var(--blue)',
-              color: '#fff',
-              border: '2px solid var(--ink)',
-              borderRadius: '8px',
-              fontWeight: 600,
-              fontSize: isMr ? '17px' : '15px',
-              cursor: loading || !prompt.trim() || !department ? 'not-allowed' : 'pointer',
-              boxShadow: loading || !prompt.trim() || !department ? 'none' : '0 3px 0 var(--ink)'
-            }}
-          >
-            {loading ? t('draft_generating') : t('draft_generate_btn')}
-          </motion.button>
+          {/* Generate Action Button (+ Stop, while a generation is in flight) */}
+          <div style={{ display: 'flex', gap: '10px', marginTop: '20px' }}>
+            <motion.button
+              whileTap={{ scale: 0.98 }}
+              type="button"
+              onClick={onGenerate}
+              disabled={loading || !prompt.trim() || !department}
+              style={{
+                flex: 1,
+                minHeight: '52px',
+                padding: '14px',
+                background: loading || !prompt.trim() || !department ? '#9ca3af' : 'var(--blue)',
+                color: '#fff',
+                border: '2px solid var(--ink)',
+                borderRadius: '8px',
+                fontWeight: 600,
+                fontSize: isMr ? '17px' : '15px',
+                cursor: loading || !prompt.trim() || !department ? 'not-allowed' : 'pointer',
+                boxShadow: loading || !prompt.trim() || !department ? 'none' : '0 3px 0 var(--ink)'
+              }}
+            >
+              {loading ? t('draft_generating') : t('draft_generate_btn')}
+            </motion.button>
+            {loading && onCancel && (
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                onClick={onCancel}
+                style={{
+                  minHeight: '52px',
+                  padding: '14px 20px',
+                  background: 'var(--red)',
+                  color: '#fff',
+                  border: '2px solid var(--ink)',
+                  borderRadius: '8px',
+                  fontWeight: 600,
+                  fontSize: isMr ? '17px' : '15px',
+                  cursor: 'pointer',
+                  boxShadow: '0 3px 0 var(--ink)'
+                }}
+              >
+                ✕ {t('draft_stop_generation')}
+              </motion.button>
+            )}
+          </div>
         </div>
       </div>
     </div>

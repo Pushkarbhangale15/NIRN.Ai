@@ -1,9 +1,14 @@
-import React, { createContext, useState, useContext, useEffect } from 'react';
+import React, { createContext, useState, useContext, useEffect, useRef } from 'react';
 import { api } from './api.js';
 
 const DraftContext = createContext(null);
 
 export function DraftProvider({ children }) {
+  // The in-flight generate-then-analyze request, so a "Stop" click can abort
+  // whichever of the two sequential fetches (copilotDraft / runFullAnalysis)
+  // is currently pending. Not React state -- a ref because it's an imperative
+  // handle, not something a re-render should ever be driven by.
+  const generateAbortRef = useRef(null);
   const [prompt, setPrompt] = useState(() => localStorage.getItem("nirn_draft_prompt") || "");
   const [language, setLanguage] = useState(() => localStorage.getItem("nirn_draft_lang") || "Marathi");
   const [department, setDepartment] = useState(() => localStorage.getItem("nirn_draft_dept") || "");
@@ -32,6 +37,8 @@ export function DraftProvider({ children }) {
 
   const handleGenerate = async () => {
     if (!prompt.trim() || !department) return;
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
     setLoading(true);
     setError("");
     setDraftResult(null);
@@ -39,7 +46,7 @@ export function DraftProvider({ children }) {
     setCurrentStage(1);
 
     try {
-      const res = await api.copilotDraft(prompt, language.toLowerCase(), department);
+      const res = await api.copilotDraft(prompt, language.toLowerCase(), department, controller.signal);
       // res already carries subject_line (what DraftViewer's top-right box
       // actually renders now) directly from DraftGenerateResponse. brief is
       // attached here too, at the one moment `prompt` is unambiguously the
@@ -51,20 +58,40 @@ export function DraftProvider({ children }) {
       if (res && res.draft_id) {
         try {
           setCurrentStage(3);
-          const report = await api.runFullAnalysis(res.draft_id);
+          const report = await api.runFullAnalysis(res.draft_id, controller.signal);
           setCurrentStage(4);
           setAnalysisReport(report);
         } catch (err) {
-          console.warn("Analysis call warning:", err);
+          if (err.name !== "AbortError") console.warn("Analysis call warning:", err);
         }
       }
       setCurrentStage(5);
     } catch (err) {
-      setError(err.message || "Draft generation failed.");
-      setCurrentStage(0);
+      if (err.name === "AbortError") {
+        // User-initiated Stop, not a failure -- silently unwind back to the
+        // input form rather than surfacing an "error" for something the
+        // officer asked for. Whatever draft row copilotDraft already
+        // persisted server-side before the abort is simply left as-is;
+        // nothing in this draft was ever shown, so there's nothing to undo.
+        setCurrentStage(0);
+      } else {
+        setError(err.message || "Draft generation failed.");
+        setCurrentStage(0);
+      }
     } finally {
       setLoading(false);
       setAnalysisLoading(false);
+      generateAbortRef.current = null;
+    }
+  };
+
+  // "Stop" button: aborts whichever fetch (draft generation or the
+  // follow-up analysis pass) is currently in flight. A no-op if nothing is
+  // running -- generateAbortRef is only non-null while handleGenerate is
+  // mid-flight.
+  const handleCancelGenerate = () => {
+    if (generateAbortRef.current) {
+      generateAbortRef.current.abort();
     }
   };
 
@@ -176,6 +203,7 @@ export function DraftProvider({ children }) {
     error, setError,
     activeReviewTab, setActiveReviewTab,
     handleGenerate,
+    handleCancelGenerate,
     handleReset,
     handleSaveDraft,
     handleSubmitForReview,

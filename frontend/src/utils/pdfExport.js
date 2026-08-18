@@ -15,6 +15,7 @@ const RELATION_LABELS = {
   overlap: "Overlap",
   supersedes: "Supersedes",
   unrelated: "Unrelated",
+  redundant: "Possible Duplicate",
 };
 
 function escapeHtml(value) {
@@ -167,6 +168,10 @@ const REPORT_STYLES = `
     background: #fff1f0;
     border-left: 3px solid #e6391e;
   }
+  .nirn-pdf-report .nirn-clause-box.nirn-existing-clause.nirn-redundant-clause {
+    background: #fff7ed;
+    border-left: 3px solid #f2b01d;
+  }
   .nirn-pdf-report .nirn-tag-row {
     display: flex;
     gap: 8px;
@@ -179,6 +184,23 @@ const REPORT_STYLES = `
     padding: 3px 9px;
     border-radius: 10px;
     border: 1px solid #1a1a1a;
+  }
+  .nirn-pdf-report .nirn-tag.nirn-tag-redundant {
+    background: #fff7ed;
+    color: #92400e;
+    border-color: #f2b01d;
+  }
+  .nirn-pdf-report .nirn-conflict-block.nirn-redundant {
+    border-left: 5px solid #f2b01d;
+  }
+  .nirn-pdf-report .nirn-recommendation-box {
+    padding: 6px 9px;
+    border-radius: 3px;
+    font-size: 12.5px;
+    margin-top: 2px;
+    background: #fff7ed;
+    border: 1px solid #f2b01d;
+    color: #92400e;
   }
   .nirn-pdf-report table.nirn-table {
     width: 100%;
@@ -228,30 +250,37 @@ const REPORT_STYLES = `
   }
 `;
 
-function conflictBlockHtml(conflict, index, headingPrefix = "Conflict") {
+function conflictBlockHtml(conflict, index, headingPrefix) {
+  const isRedundant = String(conflict.relation || "").toLowerCase() === "redundant";
+  const heading = headingPrefix || relationLabel(conflict.relation);
   return `
-    <div class="nirn-conflict-block">
+    <div class="nirn-conflict-block${isRedundant ? " nirn-redundant" : ""}">
       <div class="nirn-conflict-heading">
-        <span>${escapeHtml(headingPrefix)} ${index != null ? `#${index + 1}` : ""}</span>
+        <span>${escapeHtml(heading)} ${index != null ? `#${index + 1}` : ""}</span>
         <span>GR ${escapeHtml(conflict.existing_gr_id)}</span>
       </div>
 
-      <div class="nirn-field-label">Draft Clause (source of conflict)</div>
+      <div class="nirn-field-label">Draft Clause${isRedundant ? "" : " (source of conflict)"}</div>
       <div class="nirn-clause-box nirn-draft-clause">${escapeHtml(conflict.draft_clause)}</div>
 
       <div class="nirn-field-label">Existing GR</div>
       <div>${escapeHtml(conflict.existing_gr_title)} — ${escapeHtml((conflict.existing_department || "").replace(/_/g, " "))} (GR #${escapeHtml(conflict.existing_gr_id)})</div>
 
-      <div class="nirn-field-label">Existing Clause (conflicting text)</div>
-      <div class="nirn-clause-box nirn-existing-clause">${escapeHtml(conflict.existing_clause)}</div>
+      <div class="nirn-field-label">Existing Clause${isRedundant ? " (matched policy)" : " (conflicting text)"}</div>
+      <div class="nirn-clause-box nirn-existing-clause${isRedundant ? " nirn-redundant-clause" : ""}">${escapeHtml(conflict.existing_clause)}</div>
 
       <div class="nirn-tag-row">
-        <span class="nirn-tag">Relation: ${escapeHtml(relationLabel(conflict.relation))}</span>
+        <span class="nirn-tag${isRedundant ? " nirn-tag-redundant" : ""}">Relation: ${escapeHtml(relationLabel(conflict.relation))}</span>
         ${conflict.severity ? `<span class="nirn-tag">Severity: ${escapeHtml(conflict.severity)}</span>` : ""}
       </div>
 
-      <div class="nirn-field-label">Justification</div>
+      <div class="nirn-field-label">${isRedundant ? "Reason" : "Justification"}</div>
       <div>${escapeHtml(conflict.justification)}</div>
+
+      ${isRedundant && conflict.recommendation ? `
+      <div class="nirn-field-label">Suggestion</div>
+      <div class="nirn-recommendation-box">${escapeHtml(conflict.recommendation)}</div>
+      ` : ""}
     </div>
   `;
 }
@@ -330,6 +359,8 @@ function buildIndividualReportHtml(draftText, conflict, metadata, now) {
 }
 
 function buildFullReportHtml(draftText, conflicts, metadata, now) {
+  const realConflicts = conflicts.filter(c => String(c.relation || "").toLowerCase() !== "redundant");
+  const duplicates = conflicts.filter(c => String(c.relation || "").toLowerCase() === "redundant");
   return `
     <div class="nirn-pdf-report">
       <style>${REPORT_STYLES}</style>
@@ -350,15 +381,24 @@ function buildFullReportHtml(draftText, conflicts, metadata, now) {
       <h2 class="nirn-section">Summary</h2>
       <div class="nirn-summary-row">
         <div class="nirn-summary-box">
-          <div class="nirn-num">${conflicts.length}</div>
+          <div class="nirn-num">${realConflicts.length}</div>
           <div class="nirn-label">Total Conflicts Found</div>
+        </div>
+        <div class="nirn-summary-box">
+          <div class="nirn-num">${duplicates.length}</div>
+          <div class="nirn-label">Possible Duplicates Found</div>
         </div>
       </div>
 
       <h2 class="nirn-section">All Detected Conflicts</h2>
-      ${conflicts.length
-        ? conflicts.map((c, i) => conflictBlockHtml(c, i)).join("")
+      ${realConflicts.length
+        ? realConflicts.map((c, i) => conflictBlockHtml(c, i)).join("")
         : `<p style="font-size:12.5px;">No conflicts were detected against the existing GR corpus.</p>`}
+
+      <h2 class="nirn-section">Possible Duplicates — Similar Policy Already Exists</h2>
+      ${duplicates.length
+        ? duplicates.map((c, i) => conflictBlockHtml(c, i, "Possible Duplicate")).join("")
+        : `<p style="font-size:12.5px;">No possible duplicates were flagged for this draft.</p>`}
 
       <h2 class="nirn-section">MOP Template Compliance Summary</h2>
       ${templateComplianceTableHtml(metadata.templateIssues)}
