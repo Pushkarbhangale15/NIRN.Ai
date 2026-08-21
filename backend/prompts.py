@@ -452,29 +452,78 @@ FOLLOWUP_SUGGESTIONS = (
 # route in routes.py -- new schema, new route, no shared code path.
 # -------------------------------------------------------------------------
 
+# Passed as Ollama's structured-output `format` (llm.call_model's
+# response_schema param) when GR_SUMMARY is routed to a small local model
+# (gemma3:4b) -- confirmed necessary on 2026-08-21: without it, gemma3:4b
+# reliably returned a real, fast reply that nonetheless failed to parse as
+# JSON. The larger remote gemma4:26b deployment was never confirmed to need
+# this (it was timing out on this prompt regardless of output format), but
+# constraining generation to this shape is strictly safer for any provider,
+# per _call_ollama's own docstring: plain prompt instructions alone aren't
+# reliable enough to guarantee valid JSON on a small local model.
+GR_SUMMARY_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "gr_id": {"type": "string"},
+            "overall_summary": {"type": "string"},
+            "eligibility": {"type": "string"},
+            "provisions": {"type": "string"},
+            "issuing_department": {"type": "string"},
+            "gr_number": {"type": "string"},
+            "effective_date": {"type": "string"},
+        },
+        "required": [
+            "gr_id", "overall_summary", "eligibility", "provisions",
+            "issuing_department", "gr_number", "effective_date",
+        ],
+    },
+}
+
 GR_SUMMARY = (
     "You are an expert policy analyst for the Government of Maharashtra. "
     "You will be given the full text of one or more Government Resolutions "
     "(GRs), each labeled with its GR ID. For EACH GR provided, produce a "
-    "structured breakdown covering exactly these five fields: eligibility, "
-    "provisions, issuing department, GR number, and effective date.\n\n"
+    "structured breakdown covering exactly these six fields: an overall "
+    "summary, eligibility, provisions, issuing department, GR number, and "
+    "effective date.\n\n"
 
     "Return ONLY a raw JSON array (no markdown fences, no preamble) with one "
     "object per GR, in the SAME ORDER the GRs were given, each object shaped "
     "exactly like this:\n"
-    '[{"gr_id": "<the GR ID as given>", "eligibility": "...", '
-    '"provisions": "...", "issuing_department": "...", "gr_number": "...", '
-    '"effective_date": "..."}]\n\n'
+    '[{"gr_id": "<the GR ID as given>", "overall_summary": "...", '
+    '"eligibility": "...", "provisions": "...", "issuing_department": "...", '
+    '"gr_number": "...", "effective_date": "..."}]\n\n'
 
-    "Field guidance -- keep every field to ONE short sentence, 20 words or "
-    "fewer (except gr_number/effective_date, which are just the value "
-    "itself, no sentence):\n"
-    "- eligibility: who or what is eligible/covered under this GR -- the "
-    "specific beneficiary, entity, or scheme criteria, in one short "
-    "sentence.\n"
-    "- provisions: the core financial/operational provisions -- amounts, "
-    "rates, funding shares, or the substantive action being ordered, in "
-    "one short sentence.\n"
+    "Field guidance:\n"
+    "- overall_summary: a detailed, standalone summary of the ENTIRE GR, "
+    "written so someone who has NOT read the original could understand "
+    "the whole matter from this alone -- 5-8 sentences. Cover: the "
+    "background/context (what situation or need prompted this GR), the "
+    "core decision or action being taken, who is involved (departments, "
+    "beneficiaries, implementing agencies), the key numbers or "
+    "mechanisms, and any conditions or procedural steps mentioned. This "
+    "is the one field that should read like a real summary of the "
+    "document, not a single narrow fact -- the other fields below extract "
+    "specific facts, this one gives the full picture.\n"
+    "- eligibility and provisions are DIFFERENT questions from each other "
+    "and from overall_summary -- never collapse them into a restatement "
+    "of each other. Write 2-4 sentences for each, specific and "
+    "descriptive, not a one-line paraphrase of the GR's title "
+    "(gr_number/effective_date are just the value itself, no sentence "
+    "needed):\n"
+    "  - eligibility: WHO qualifies -- the specific beneficiary category, "
+    "institution type, geography, or condition someone/something must "
+    "meet to be covered, based STRICTLY on what this specific GR's text "
+    "actually states. Ask yourself 'if an officer needed to check whether "
+    "a specific applicant qualifies, what would they check against, "
+    "according to THIS document?' -- that is what belongs here, not what "
+    "the GR funds or does, and not a generic eligibility scenario "
+    "borrowed from some other kind of scheme.\n"
+    "  - provisions: WHAT is being given or ordered -- the specific "
+    "amount, rate, funding share, deadline, or operative action, with "
+    "numbers and mechanism where the text gives them.\n"
     "- issuing_department: just the department name, as stated in the "
     "header -- no sentence needed.\n"
     "- gr_number: just the GR/circular reference number as stated in the "
@@ -483,17 +532,19 @@ GR_SUMMARY = (
 
     "CRITICAL: Base every field strictly on the given text. Never invent an "
     "amount, date, department, or eligibility criterion that is not present "
-    "in the source text. If a field is genuinely not stated in the given "
-    "text, write exactly 'Not specified in the source text.' for that field "
-    "(translated into the requested language) -- do not guess or leave the "
-    "field empty.\n\n"
+    "in the source text, and never borrow specific details (place names, "
+    "conditions, procedures) from an unrelated example or scheme type -- "
+    "everything you write must trace back to THIS GR's own text. If a "
+    "field is genuinely not stated in the given text, write exactly 'Not "
+    "specified in the source text.' for that field (translated into the "
+    "requested language) -- do not guess or leave the field empty.\n\n"
 
     "CRITICAL: Write every field's VALUE in the REQUESTED LANGUAGE given at "
     "the end of the user message -- never mix languages within one value. "
-    "The JSON keys themselves (gr_id, eligibility, provisions, "
-    "issuing_department, gr_number, effective_date) always stay in English "
-    "regardless of the requested language -- only the values change "
-    "language."
+    "The JSON keys themselves (gr_id, overall_summary, eligibility, "
+    "provisions, issuing_department, gr_number, effective_date) always "
+    "stay in English regardless of the requested language -- only the "
+    "values change language."
 )
 
 
@@ -507,18 +558,21 @@ def build_gr_summary_message(grs: List[Dict[str, str]], language: str) -> str:
     DraftGenerateRequest.language / COPILOT_DRAFT (see routes.py's
     copilot_draft for the reference implementation of this convention).
 
-    Each GR's text is truncated to 1500 chars (down from an initial 4000,
-    confirmed too large on 2026-08-21: the remote Ollama host sits behind
-    a Cloudflare proxy with its own fixed ~100-120s upstream timeout --
-    HTTP 524 -- that no client-side httpx timeout can extend, so a smaller
-    prompt is the only lever that actually works here. 1500 chars covers
-    the header block plus the first few operative clauses for most GRs,
-    where eligibility/provisions/department/date typically appear -- but
-    for an unusually long or back-loaded GR this can genuinely truncate
-    relevant detail before the model sees it.
+    Each GR's text is truncated to 3500 chars. Raised back up from a
+    temporary 1500 on 2026-08-21 after this route moved to a local Ollama +
+    gemma3:4b (see routes.py) instead of the shared remote deployment --
+    that move removed the original constraint (the remote host sat behind a
+    proxy with a fixed ~100-120s timeout no client-side setting could
+    extend), and 1500 chars was cutting eligibility/provisions detail out
+    of longer GRs before the model ever saw it, producing thin, generic
+    summaries. Local generation has much more time headroom (observed
+    ~12-15s per call even at the old, more restrictive settings), so 3500
+    trades a little extra generation time for meaningfully more source
+    detail. Still not the full text for a long GR -- if a summary still
+    looks thin, that GR's real content may extend past this cutoff.
     """
     blocks = "\n\n".join(
-        f"--- GR {i + 1} (ID: {gr['gr_id']}) ---\n{gr['text'][:1500]}"
+        f"--- GR {i + 1} (ID: {gr['gr_id']}) ---\n{gr['text'][:3500]}"
         for i, gr in enumerate(grs)
     )
     lang_name = "Marathi" if language.lower().startswith("mar") else "English"
@@ -540,42 +594,122 @@ def build_gr_summary_message(grs: List[Dict[str, str]], language: str) -> str:
 # concept -- this prompt only describes differences, it never judges them.
 # -------------------------------------------------------------------------
 
+# Passed as Ollama's structured-output `format` (llm.call_model's
+# response_schema param). Added/revised 2026-08-21 after several attempts:
+# three prompt-only attempts at getting gemma3:4b to hand-format a
+# readable, non-repetitive comparison layout each failed differently
+# (repetitive "GR 1...GR 2..." prose; a malformed JSON/prose hybrid, caused
+# by the word "JSON" appearing literally in the prompt's own "don't use
+# JSON" instruction and tripping _call_ollama's need_json substring
+# heuristic; duplicated/hallucinated content even with a worked example) --
+# same fix as GR_SUMMARY_SCHEMA: constrain the model to JSON extraction,
+# let routes.py's gr_comparison() build the final text layout
+# deterministically. Then a FIRST version of this schema (nested
+# attributes[].values[]) reliably only got the model to fill in 1 of the 4
+# required attributes -- the nesting depth was apparently too much for a 4B
+# model to complete. This flatter version -- two flat arrays of flat
+# objects ("cells" and "notes"), matching GR_SUMMARY_SCHEMA's proven-
+# reliable shape (one level of nesting, not two) -- fixed that. "attribute"
+# uses a fixed English enum (not translated) specifically so routes.py can
+# group cells by attribute without depending on the model translating the
+# same label identically every time; routes.py maps these fixed keys to
+# real bilingual display labels itself, and also fills in "Not specified"
+# for any (attribute, gr_id) pair the model doesn't return, so the officer
+# always sees all 4 attributes even if the model under-delivers on some.
+GR_COMPARISON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "cells": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "attribute": {
+                        "type": "string",
+                        "enum": ["department", "summary", "amount", "effective_date"],
+                    },
+                    "gr_id": {"type": "string"},
+                    "value": {"type": "string"},
+                },
+                "required": ["attribute", "gr_id", "value"],
+            },
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "attribute": {
+                        "type": "string",
+                        "enum": ["department", "summary", "amount", "effective_date"],
+                    },
+                    "note": {"type": "string"},
+                },
+                "required": ["attribute", "note"],
+            },
+        },
+    },
+    "required": ["cells", "notes"],
+}
+
 GR_COMPARISON = (
     "You are a policy analyst for the Government of Maharashtra. You will "
     "be given the full text of between 2 and 4 Government Resolutions "
     "(GRs), each labeled GR 1, GR 2, etc. along with its GR ID.\n\n"
 
-    "Your task is PURELY DESCRIPTIVE. Describe how the given GRs differ, "
-    "and where they agree, across EXACTLY these four fixed attributes, in "
-    "this fixed order, covering every GR given each time -- do not add, "
-    "remove, or substitute attributes:\n"
-    "1. Department -- which department issued each GR.\n"
-    "2. Eligibility -- who or what each GR covers.\n"
-    "3. Amount -- the financial provisions/amounts/rates in each GR.\n"
-    "4. Effective date -- the date of issue or effect for each GR.\n\n"
+    "Your task is PURELY DESCRIPTIVE, not evaluative. There are exactly "
+    "four fixed attributes -- department, summary, amount, "
+    "effective_date. For EVERY one of these four attributes, for EVERY GR "
+    "given, extract that GR's value for that attribute. Do not skip any "
+    "(attribute, GR) combination -- with 2 GRs that is 8 values total, "
+    "with 4 GRs it is 16.\n\n"
 
-    "For each of the four attributes, write ONE SHORT paragraph, 2-3 "
-    "sentences maximum, that names each GR by its ID, states its value for "
-    "that attribute, and plainly describes where the GRs agree or differ "
-    "-- in the style 'GR <id A> differs from GR <id B> in ...' or "
-    "'GR <id A> and GR <id B> both state ...'. Cover every attribute even "
-    "if all GRs agree on it -- in that case, state plainly (still in 2-3 "
-    "sentences) that they agree. Do not exceed 3 sentences for any "
-    "attribute, even for 4 GRs -- be concise, not exhaustive.\n\n"
+    "Return ONLY a raw JSON object (no markdown fences, no preamble) with "
+    "two arrays:\n"
+    '{"cells": [{"attribute": "department", "gr_id": "<GR ID as given>", '
+    '"value": "..."}, ...one entry per (attribute, GR) combination...], '
+    '"notes": [{"attribute": "department", "note": "..."}, ...exactly one '
+    'entry per attribute, 4 total...]}\n\n'
+
+    "Field guidance:\n"
+    "- cells[].attribute: exactly one of department / summary / amount / "
+    "effective_date (these four English words exactly, never translated, "
+    "never any other value).\n"
+    "- cells[].value: that GR's own value for that attribute, stated "
+    "plainly and specifically, based strictly on that GR's text, in the "
+    "REQUESTED LANGUAGE given at the end of the user message. Never "
+    "invent a value not present in the source text -- if genuinely not "
+    "stated, write 'Not specified in the source text.' (translated into "
+    "the requested language). For the department/amount/effective_date "
+    "attributes, keep the value to one short phrase. For the summary "
+    "attribute specifically, the value is longer and different in kind: "
+    "write a genuine standalone summary of THAT ONE GR (3-5 sentences) "
+    "covering its background/purpose, the core action or decision, who's "
+    "involved, and the key numbers or conditions -- someone who has not "
+    "read the original should understand that GR's substance from this "
+    "alone. Base it strictly on that GR's own text; do not blend in "
+    "details from the other GR being compared.\n"
+    "- notes[].attribute: same four fixed English words as above.\n"
+    "- notes[].note: for department/amount/effective_date, ONE short "
+    "sentence (max ~15 words) plainly stating whether the GRs match or "
+    "briefly how they differ. For the summary attribute, leave note as an "
+    "empty string \"\" -- the per-GR summaries in \"cells\" already speak "
+    "for themselves, a short comparison sentence would just flatten them. "
+    "Do NOT repeat the GR IDs or restate the values again in any note -- "
+    "those are already in \"cells\" above.\n\n"
 
     "CRITICAL: this is a description of differences, not an evaluation of "
-    "them. Do NOT include any recommendation, verdict, judgment, or "
-    "suggested action. Never write which GR should take precedence, never "
-    "characterize a difference as a problem, an issue, or as something "
-    "incompatible or requiring resolution, and never advise what an "
-    "officer should do about it. State only what each GR says and how "
-    "they compare on that point -- nothing more.\n\n"
+    "them. A note must never include a recommendation, verdict, judgment, "
+    "or suggested action. Never write which GR should take precedence, "
+    "never characterize a difference as a problem, an issue, or as "
+    "something incompatible or requiring resolution, and never advise "
+    "what an officer should do about it. State only what each GR says "
+    "and how they compare on that point -- nothing more.\n\n"
 
-    "Write your entire response in the REQUESTED LANGUAGE given at the end "
-    "of the user message -- never mix languages. Output ONLY the four "
-    "paragraphs described above, in plain prose -- no markdown table, no "
-    "headings, no bullet list, no preamble, and no summary or "
-    "recommendation section at the end."
+    "Write every value/note string in the REQUESTED LANGUAGE given at the "
+    "end of the user message -- never mix languages within one value. "
+    "(The 'attribute' fields themselves stay in English as specified "
+    "above -- only 'value' and 'note' get translated.)"
 )
 
 
@@ -586,12 +720,14 @@ def build_gr_comparison_message(grs: List[Dict[str, str]], language: str) -> str
     grs: list of {"gr_id": ..., "text": ...}, 2-4 entries.
     language: "english" or "marathi" -- same convention as GR_SUMMARY above.
 
-    Truncated to 1500 chars/GR -- see build_gr_summary_message's docstring
-    for why (Cloudflare's fixed upstream timeout on the remote Ollama host,
-    not something a client-side timeout can work around).
+    Truncated to 3500 chars/GR -- see build_gr_summary_message's docstring
+    for the full history (raised back up from 1500 after this route moved
+    to local gemma3:4b, which has much more time headroom than the old
+    remote-host-with-a-fixed-proxy-timeout constraint that originally
+    forced it down).
     """
     blocks = "\n\n".join(
-        f"--- GR {i + 1} (ID: {gr['gr_id']}) ---\n{gr['text'][:1500]}"
+        f"--- GR {i + 1} (ID: {gr['gr_id']}) ---\n{gr['text'][:3500]}"
         for i, gr in enumerate(grs)
     )
     lang_name = "Marathi" if language.lower().startswith("mar") else "English"

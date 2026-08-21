@@ -142,6 +142,88 @@ instead of the generic placeholder. Reworded the prompt to avoid the substring; 
 I did not pick one of these unilaterally since it's a real reliability/honesty tradeoff for a live
 demo, not a pure engineering call.
 
+**Update, same day**: resolved via Option C. Installed Ollama locally (`brew install ollama`,
+`brew services start ollama`) and pulled `gemma3:4b` (`ollama pull gemma3:4b`, 3.3GB). Both routes
+now explicitly override `llm.call_model()`'s new `base_url`/`model` parameters
+(`http://localhost:11434` / `gemma3:4b`) instead of the shared remote deployment — a small,
+additive change to `llm.py`'s call chain (optional params, defaults unchanged for every other
+caller) plus two call sites in `routes.py`. **Nothing else in the project changed** — draft
+generation, conflict verification, and every other LLM call still use the shared remote
+`gemma4:26b` deployment exactly as before.
+
+Result: both routes now complete in ~12-15s (vs. the ~126s timeout failure), reliably, every time
+tested. One additional fix needed along the way: `gemma3:4b` (a much smaller model) reliably
+returned fast replies that nonetheless failed to parse as JSON for GR Summary — different failure
+mode than the timeout, same symptom (502). Fixed by finally using `llm.call_model()`'s existing
+`response_schema` parameter (a JSON Schema passed as Ollama's structured-output `format`,
+previously defined but never actually used by any caller in this codebase) — added
+`prompts.GR_SUMMARY_SCHEMA` and passed it through. GR Comparison didn't need this (prose output,
+no parsing).
+
+**Known caveat, not chased further tonight**: content accuracy from a 4B local model is
+understandably weaker than the 26B remote one. Observed directly in testing: GR Comparison's
+Marathi output claimed both compared GRs shared the same effective date, while GR Summary's own
+(separately-generated) output for the same two GRs correctly extracted different dates for them —
+a comprehension slip on the comparison call, not a code bug (both calls received the same
+underlying source text). Worth spot-checking output quality before relying on this for anything
+beyond a demo.
+
+**Update, 2026-08-21 (same day) — background persistence, output quality, comparison format**:
+
+1. **Background generation across tab switches**: moved both features' state (selected GRs,
+   language, loading, error, result) from page-local `useState` into a new `GrToolsContext.jsx`,
+   mounted above the router in `App.jsx` (same pattern as the existing `DraftContext`). Since that
+   provider never unmounts on navigation, an in-flight generation and its eventual result now
+   survive switching tabs and back. Added a real loading spinner (reusing the app's existing
+   `.spinner`/`.empty-state` convention from `Search.jsx`) to both pages, replacing a plain text
+   note.
+
+2. **GR Summary field quality**: the initial field guidance ("keep every field to one sentence, 20
+   words max") was tuned to dodge the since-resolved remote-host timeout, and was producing thin
+   output where "eligibility" just restated "provisions" instead of naming who actually qualifies.
+   Rewrote the field guidance to explicitly distinguish the two (with a worked good/bad example)
+   and allow 2-4 sentences; also raised the per-GR text truncation back from 1500 to 3500 chars
+   (no longer timeout-constrained on local generation). Result: eligibility and provisions are now
+   genuinely distinct and more specific.
+   - **New caveat introduced by this fix**: in one test run, the eligibility field echoed specific
+     phrasing from the worked example itself ("drought-declared talukas... watershed development
+     plan approved by the District Collector") on a GR that has nothing to do with drought relief
+     or watersheds -- few-shot example leakage, a known risk with small local models, observed
+     intermittently (a separate test run on the identical prompt did not show it). Not fixed
+     tonight; worth knowing if a summary ever looks oddly specific about something the source GR
+     doesn't actually mention.
+
+3. **GR Comparison list format** (requested: stop repeating "GR 1... GR 2..." through flowing
+   prose): took three prompt-only iterations to get right, each failing differently on gemma3:4b:
+   - Attempt 1 (plain-text block format, described via abstract placeholders) produced duplicated
+     content and misplaced closing sentences.
+   - Attempt 2's instruction happened to contain the literal word "JSON" (in "not JSON, not a
+     table") -- `_call_ollama`'s `need_json` heuristic does a bare substring match and forced
+     Ollama's JSON output mode against a prompt asking for plain prose, producing a malformed
+     JSON/text hybrid. Same bug class as the "conflict" substring collision found earlier that day.
+   - Attempt 3 (worked example instead of abstract placeholders) still duplicated content.
+
+   Fix: same principle as GR_SUMMARY -- stopped asking the model to produce the final text layout
+   at all. Added `GR_COMPARISON_SCHEMA` (JSON Schema, passed via `response_schema`) and a new
+   `_format_comparison_text()` in `routes.py` that deterministically builds the block-per-attribute
+   text layout in Python. First schema version (nested `attributes[].values[]`) only reliably got
+   the model to fill in 1 of 4 required attributes -- too deep for a 4B model to complete. Flattened
+   to two parallel flat arrays (`cells`, `notes`), matching `GR_SUMMARY_SCHEMA`'s already-proven
+   shape (one level of nesting, not two) -- this reliably produces all 4 attributes now. Also added
+   a Python-side safety net: any `(attribute, gr_id)` pair the model doesn't return is filled with
+   "Not specified in the source text." rather than silently dropping that attribute or GR, so the
+   officer always sees a complete 4-attribute comparison regardless of model completeness.
+
+   Also fixed one self-inflicted bug found while editing this: an `Edit` call momentarily left
+   `@router.post("/api/gr/compare", ...)` attached to the new `_format_comparison_text` helper
+   instead of `gr_comparison()` (the helper got inserted between the decorator and its intended
+   function). Caught via a live test returning a `ResponseValidationError` immediately (0.0s,
+   before ever reaching the LLM) rather than assumed fixed from code review alone.
+
+   Verified with a real end-to-end call: all 4 attributes present, no repeated GR1/GR2 prose, no
+   duplication, correctly identified the two test GRs' effective dates as different (the accuracy
+   slip noted above did not recur in this run).
+
 ### 2. `llm.call_model()`'s new optional `timeout` parameter turned out not to fix the actual problem
 
 Kept it in anyway (harmless, default-preserving, and it's the correct fix *if* this deployment

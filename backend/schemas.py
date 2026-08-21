@@ -264,6 +264,7 @@ class GrSummaryItem(BaseModel):
     department: str
     gr_number: Optional[str] = None
     issued_on: Optional[str] = None
+    overall_summary: str
     eligibility: str
     provisions: str
     effective_date: str

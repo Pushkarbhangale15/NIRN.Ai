@@ -708,6 +708,10 @@ function buildGrSummaryHtml(result, now) {
           ${item.gr_number ? `<tr><td class="nirn-meta-label">GR Number</td><td>${escapeHtml(item.gr_number)}</td></tr>` : ""}
           ${item.issued_on ? `<tr><td class="nirn-meta-label">Issued On</td><td>${escapeHtml(item.issued_on)}</td></tr>` : ""}
         </table>
+        ${item.overall_summary ? `
+        <div class="nirn-field-label">Overall Summary</div>
+        <div class="nirn-clause-box">${escapeHtml(item.overall_summary)}</div>
+        ` : ""}
         <div class="nirn-field-label">Eligibility</div>
         <div class="nirn-clause-box">${escapeHtml(item.eligibility)}</div>
         <div class="nirn-field-label">Provisions</div>

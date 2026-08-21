@@ -14,7 +14,7 @@ import { api } from "../api.js";
 
 const MAX_SELECT = 4;
 
-export default function GrMultiSelectSearch({ selected, onChange, isMr }) {
+export default function GrMultiSelectSearch({ selected, onChange, isMr, children }) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -60,6 +60,8 @@ export default function GrMultiSelectSearch({ selected, onChange, isMr }) {
 
       {error && <div className="error-box" style={{ marginTop: 12 }}>{error}</div>}
 
+      {children && <div style={{ marginTop: 16 }}>{children}</div>}
+
       <div style={{ marginTop: 16, marginBottom: 10, fontSize: 14, fontWeight: 700 }}>
         {selected.length} / {MAX_SELECT} {isMr ? "निवडले" : "selected"}
       </div>
@@ -83,9 +85,9 @@ export default function GrMultiSelectSearch({ selected, onChange, isMr }) {
               {h.gr_id}
               <button
                 type="button"
+                className="gr-chip-remove"
                 onClick={() => toggle(h)}
                 aria-label={`Remove ${h.gr_id}`}
-                style={{ border: "none", background: "none", cursor: "pointer", fontWeight: 700, fontSize: 15, lineHeight: 1, padding: "0 4px" }}
               >
                 ×
               </button>

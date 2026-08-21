@@ -2929,3 +2929,114 @@ mark.highlight-mark {
 .returned-banner strong {
   font-size: 14px;
 }
+
+/* ---------------- GR Tools (Summary/Comparison) shared styles ---------------- */
+/* Added for the GR Summary/Comparison visual-polish pass. See
+   findings/2026-08-21-gr-tools-visual-polish.md for the full grounding --
+   short version: everything below reuses an existing color/recipe from
+   elsewhere in this file EXCEPT .segmented-control, which is a genuinely
+   new pattern (no single-pill toggle existed anywhere in this app before
+   this). */
+
+/* Segmented control -- NEW pattern (flagged above). Matches the app's
+   existing hard-edged bordered-button language (1.5px ink border, no
+   rounded-pill softness) rather than inventing an unrelated visual style,
+   but the "one pill, sliding active highlight" mechanic itself has no
+   precedent here -- Admin.jsx's tab switcher is underline-style, the
+   existing English/मराठी toggle was two independent buttons. */
+.segmented-control {
+  display: inline-flex;
+  border: 1.5px solid var(--ink);
+  border-radius: 8px;
+  padding: 3px;
+  background: var(--paper);
+  gap: 2px;
+}
+
+.segmented-control button {
+  border: none;
+  background: none;
+  padding: 7px 16px;
+  border-radius: 6px;
+  font-weight: 700;
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+  color: var(--ink-soft);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.segmented-control button.active {
+  background: var(--blue);
+  color: #fff;
+}
+
+/* GR ID badge -- neutral identifier pill. Reuses the app's existing .mono
+   font treatment (combine both classes); background/border modeled on
+   .badge-unknown's neutral recipe (background var(--ink-soft) was too
+   heavy for an inline identifier, so this uses the lighter --cream/--line
+   pairing already used for neutral surfaces elsewhere, e.g. .ri-item). */
+.gr-id-badge {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  background: var(--cream);
+  color: var(--ink-soft);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 9px;
+}
+
+/* Department tag -- reuses the exact light-bg/border/text recipe already
+   established for .badge-status-reviewed (background #dbeafe, color/border
+   var(--blue)), under a new class name since the semantic meaning here
+   (department, not workflow status) differs. */
+.dept-tag {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #dbeafe;
+  color: var(--blue);
+  border: 1px solid var(--blue);
+  border-radius: 6px;
+  padding: 3px 9px;
+}
+
+/* Selected-GR chip remove button -- reuses .ocr-sidepanel-close's
+   hover-to-red interaction convention (the only existing "x
+   removes/closes something" precedent in this app), sized down for the
+   chip context. */
+.gr-chip-remove {
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 4px;
+  color: var(--ink-soft);
+}
+
+.gr-chip-remove:hover {
+  color: var(--red);
+}
+
+/* Two-column layout for the GR Summary page (search+selection on the left,
+   generated output on the right) -- reuses .draft-workspace-two-col's
+   exact proportions/gap/responsive-collapse rather than defining new grid
+   values, since that's the app's one existing "two content columns of
+   different width" pattern (Draft.jsx's editor/review-panel split). */
+.gr-summary-two-col {
+  display: grid;
+  grid-template-columns: 55fr 45fr;
+  gap: 28px;
+  align-items: start;
+  width: 100%;
+}
+
+@media (max-width: 1000px) {
+  .gr-summary-two-col {
+    grid-template-columns: 1fr;
+  }
+}

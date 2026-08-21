@@ -16,6 +16,7 @@ import GrComparison from "./pages/GrComparison.jsx";
 import { useLanguage } from "./LanguageContext.jsx";
 import { useAuth } from "./AuthContext.jsx";
 import { DraftProvider } from "./DraftContext.jsx";
+import { GrToolsProvider } from "./GrToolsContext.jsx";
 
 
 function PageWrapper({ children }) {
@@ -254,6 +255,7 @@ export default function App() {
 
   return (
     <DraftProvider>
+    <GrToolsProvider>
       {!isBareRoute && <Navbar />}
 
       <AnimatePresence mode="wait">
@@ -356,6 +358,7 @@ export default function App() {
       </AnimatePresence>
 
       {!isBareRoute && <Footer />}
+    </GrToolsProvider>
     </DraftProvider>
   );
 }

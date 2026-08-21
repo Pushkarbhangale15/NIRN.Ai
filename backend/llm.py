@@ -218,9 +218,13 @@ def _call_ollama(
     user_message: str,
     response_schema: Optional[dict] = None,
     timeout: float = 120.0,
+    base_url: Optional[str] = None,
+    model: Optional[str] = None,
+    num_predict: Optional[int] = None,
+    num_ctx: Optional[int] = None,
 ) -> tuple[str, bool]:
     """
-    Send a request to a locally running Ollama instance.
+    Send a request to a running Ollama instance.
     Returns (text_response, is_real_llm_response).
 
     response_schema, when given, is passed as Ollama's structured-output `format` (a JSON
@@ -232,17 +236,38 @@ def _call_ollama(
     Callers sending unusually large prompts (e.g. GR Summary/Comparison's up-to-4-full-GR-texts
     input, confirmed to exceed 120s and hit a read timeout during testing on 2026-08-21) can pass
     a longer value explicitly; this does not change the default for anyone else.
+
+    base_url/model default to settings.OLLAMA_BASE_URL/OLLAMA_MODEL (the shared remote deployment
+    every existing caller has always used, unchanged). GR Summary/Comparison pass an explicit
+    override to route to a local Ollama instance + gemma3:4b instead -- see routes.py -- added
+    2026-08-21 after the shared remote host's fixed proxy timeout (~126s, HTTP 524) made those two
+    routes unreliable; every other caller is untouched and keeps using the remote deployment.
+
+    num_predict/num_ctx default to None, i.e. Ollama's own defaults for every existing caller,
+    unchanged. Added 2026-08-21 after GR Summary's reply was confirmed truncated mid-JSON.
+    num_predict alone (max output tokens) didn't fix it -- raising it 128->4096 barely changed the
+    truncation point, which pointed at num_ctx (total context window: input + output combined)
+    being the real ceiling instead, plausibly defaulting well below what a multi-GR input plus a
+    long structured reply needs together. Both are now passed explicitly by GR Summary/Comparison;
+    nothing else is affected.
     """
-    url = f"{settings.OLLAMA_BASE_URL}/api/chat"
+    url = f"{base_url or settings.OLLAMA_BASE_URL}/api/chat"
     need_json = "json" in system_prompt.lower() and "drafting officer" not in system_prompt.lower()
     payload: dict = {
-        "model": settings.OLLAMA_MODEL,
+        "model": model or settings.OLLAMA_MODEL,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user",   "content": user_message},
         ],
         "stream": False,
     }
+    options: dict = {}
+    if num_predict is not None:
+        options["num_predict"] = num_predict
+    if num_ctx is not None:
+        options["num_ctx"] = num_ctx
+    if options:
+        payload["options"] = options
     if response_schema is not None:
         payload["format"] = response_schema
     elif need_json:
@@ -444,13 +469,17 @@ def call_model(
     user_message: str,
     response_schema: Optional[dict] = None,
     timeout: float = 120.0,
+    base_url: Optional[str] = None,
+    model: Optional[str] = None,
+    num_predict: Optional[int] = None,
+    num_ctx: Optional[int] = None,
 ) -> str:
     """
-    timeout only affects the Ollama path (default 120.0, unchanged for every
-    existing caller); the Gemini path keeps its own fixed 45.0s timeout
-    regardless of this argument -- see _call_model_raw.
+    timeout/base_url/model/num_predict/num_ctx only affect the Ollama path (defaults unchanged for
+    every existing caller -- see _call_ollama); the Gemini path keeps its own fixed 45.0s timeout
+    and configured model regardless of these arguments -- see _call_model_raw.
     """
-    raw = _call_model_raw(system_prompt, user_message, response_schema, timeout)
+    raw = _call_model_raw(system_prompt, user_message, response_schema, timeout, base_url, model, num_predict, num_ctx)
     if raw:
         return sanitize_llm_text(raw)
     return raw
@@ -462,6 +491,10 @@ def _call_model_raw(
     user_message: str,
     response_schema: Optional[dict] = None,
     timeout: float = 120.0,
+    base_url: Optional[str] = None,
+    model: Optional[str] = None,
+    num_predict: Optional[int] = None,
+    num_ctx: Optional[int] = None,
 ) -> str:
     """
     Send one request to the active LLM provider and return its raw text reply.
@@ -474,12 +507,17 @@ def _call_model_raw(
 
     # ------------------------------------------------------------------ Ollama
     if provider == "ollama":
-        cached = _cache.get(provider, system_prompt, user_message)
+        # Cache key includes the effective model, not just the bare provider name -- otherwise a
+        # response cached from the shared remote deployment's model could be wrongly served back
+        # for a call routed to local gemma3:4b (or vice versa) that happens to share the exact
+        # same prompt text.
+        cache_key = f"{provider}:{model or settings.OLLAMA_MODEL}"
+        cached = _cache.get(cache_key, system_prompt, user_message)
         if cached is not None:
             return cached
-        text, is_real = _call_ollama(system_prompt, user_message, response_schema, timeout)
+        text, is_real = _call_ollama(system_prompt, user_message, response_schema, timeout, base_url, model, num_predict, num_ctx)
         if is_real:
-            _cache.set(provider, system_prompt, user_message, text)
+            _cache.set(cache_key, system_prompt, user_message, text)
         return text
 
     # ------------------------------------------------------------------ Gemini

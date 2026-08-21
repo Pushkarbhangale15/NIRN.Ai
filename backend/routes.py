@@ -1330,7 +1330,23 @@ def copilot_explain_clause(payload: ClauseExplanationRequest) -> ClauseExplanati
 # functions (prompts.GR_SUMMARY, prompts.GR_COMPARISON), no shared code
 # path. No persistence -- results are returned live in the response only,
 # same as copilot_compare's existing (unwired) pattern.
+#
+# LLM routing: both calls below explicitly override llm.call_model()'s
+# base_url/model to a LOCAL Ollama instance running gemma3:4b, instead of
+# the shared remote deployment (settings.OLLAMA_BASE_URL/OLLAMA_MODEL)
+# every other caller in this file uses. Added 2026-08-21 -- the shared
+# remote host sits behind a proxy with a fixed ~126s timeout (HTTP 524)
+# that made these two routes unreliable for their larger, slower-to-
+# generate prompts; no prompt-size or timeout change moved that ceiling
+# (see findings/2026-08-21-gr-summary-and-comparison.md). This does not
+# affect any other route -- draft generation, conflict verification, and
+# everything else still use the shared remote gemma4:26b deployment
+# exactly as before.
 # =====================================================================
+
+_LOCAL_OLLAMA_BASE_URL = "http://localhost:11434"
+_LOCAL_OLLAMA_MODEL = "gemma3:4b"
+
 
 def _fetch_full_gr_texts(gr_ids: List[str]) -> List[dict]:
     """
@@ -1365,12 +1381,27 @@ def gr_summary(
         prompts.build_gr_summary_message(
             [{"gr_id": g["gr_id"], "text": g["text"]} for g in grs], payload.language
         ),
-        # Up to 4 full GR texts is a much larger prompt than any existing
-        # call in this codebase sends -- confirmed to exceed the default
-        # 120s timeout during testing on 2026-08-21. Only this call site's
-        # default changes; every existing caller of llm.call_model() keeps
-        # its original 120.0s (or Gemini's fixed 45.0s) unchanged.
+        # response_schema constrains gemma3:4b's output to valid JSON matching
+        # GR_SUMMARY_SCHEMA (confirmed necessary -- see that schema's comment).
+        # timeout=300 is generous headroom for local CPU generation;
+        # base_url/model route this call to a local Ollama + gemma3:4b instead
+        # of the shared remote deployment (see module-level comment above
+        # _fetch_full_gr_texts). Only this call site changes; every existing
+        # caller of llm.call_model() keeps its original defaults (remote
+        # gemma4:26b, 120.0s / Gemini's fixed 45.0s, no schema) unchanged.
+        response_schema=prompts.GR_SUMMARY_SCHEMA,
+        # Confirmed necessary 2026-08-21: Ollama's default output/context
+        # limits truncated a real reply mid-JSON once overall_summary (5-8
+        # sentences per GR) was added. num_predict alone didn't fix it --
+        # num_ctx (total context window, input + output combined) was the
+        # actual ceiling; up to 4 full GR texts plus a long structured reply
+        # needs real headroom. Generation still stops early via schema
+        # completion for shorter replies -- this only raises the ceiling.
+        num_predict=4096,
+        num_ctx=16384,
         timeout=300.0,
+        base_url=_LOCAL_OLLAMA_BASE_URL,
+        model=_LOCAL_OLLAMA_MODEL,
     )
     parsed = llm.parse_json_reply(raw_reply)
     if not parsed or not isinstance(parsed, list):
@@ -1391,9 +1422,9 @@ def gr_summary(
         entry = entry or {}
 
         # Title/department/GR number/issue date come from the corpus (ground
-        # truth already on file), not the LLM -- only eligibility/provisions/
-        # effective_date require reading the full text, so only those are
-        # LLM-sourced.
+        # truth already on file), not the LLM -- only overall_summary/
+        # eligibility/provisions/effective_date require reading the full
+        # text, so only those are LLM-sourced.
         hit = retrieval.lookup_by_gr_number(g["gr_id"])
         items.append(GrSummaryItem(
             gr_id=g["gr_id"],
@@ -1401,6 +1432,7 @@ def gr_summary(
             department=(hit.department if hit else g["department"]),
             gr_number=(hit.gr_number if hit else None),
             issued_on=(hit.issued_on if hit else None),
+            overall_summary=entry.get("overall_summary") or not_specified,
             eligibility=entry.get("eligibility") or not_specified,
             provisions=entry.get("provisions") or not_specified,
             effective_date=entry.get("effective_date") or not_specified,
@@ -1409,13 +1441,75 @@ def gr_summary(
     return GrSummaryResponse(language=payload.language, items=items)
 
 
+_COMPARISON_ATTR_ORDER = ["department", "summary", "amount", "effective_date"]
+
+_COMPARISON_ATTR_LABELS = {
+    "english": {
+        "department": "Department",
+        "summary": "Summary",
+        "amount": "Amount",
+        "effective_date": "Effective Date",
+    },
+    "marathi": {
+        "department": "विभाग",
+        "summary": "सारांश",
+        "amount": "रक्कम",
+        "effective_date": "अंमलबजावणी तारीख",
+    },
+}
+
+
+def _format_comparison_text(parsed: dict, gr_ids: List[str], language: str) -> str:
+    """
+    Deterministically builds the final readable comparison text from
+    GR_COMPARISON_SCHEMA's flat "cells"/"notes" arrays -- one block per
+    attribute (fixed bilingual label, then one "GR <id>: <value>" line per
+    GR, then the note), blank line between blocks. See
+    GR_COMPARISON_SCHEMA's comment for why this is built in Python rather
+    than asked of the model directly.
+
+    Always emits all 4 attributes for all given gr_ids, regardless of what
+    the model actually returned -- any (attribute, gr_id) pair missing
+    from "cells" (confirmed to happen with a small local model on a
+    partial/incomplete reply) is filled with a "not specified" placeholder
+    rather than silently dropping that attribute or GR from the output.
+    """
+    lang_key = "marathi" if language.lower().startswith("mar") else "english"
+    labels = _COMPARISON_ATTR_LABELS[lang_key]
+    not_specified = "स्त्रोत मजकुरात नमूद नाही." if lang_key == "marathi" else "Not specified in the source text."
+
+    values_by_attr: dict = {attr: {} for attr in _COMPARISON_ATTR_ORDER}
+    for cell in parsed.get("cells", []):
+        attr = cell.get("attribute")
+        if attr in values_by_attr:
+            values_by_attr[attr][cell.get("gr_id", "")] = cell.get("value", "")
+
+    notes_by_attr = {}
+    for note_entry in parsed.get("notes", []):
+        attr = note_entry.get("attribute")
+        if attr in _COMPARISON_ATTR_ORDER:
+            notes_by_attr[attr] = str(note_entry.get("note", "")).strip()
+
+    blocks = []
+    for attr in _COMPARISON_ATTR_ORDER:
+        lines = [labels[attr]]
+        for gr_id in gr_ids:
+            value = values_by_attr[attr].get(gr_id) or not_specified
+            lines.append(f"GR {gr_id}: {value}")
+        note = notes_by_attr.get(attr)
+        if note:
+            lines.append(note)
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
 @router.post("/api/gr/compare", response_model=GrComparisonResponse, tags=["gr-tools"])
 def gr_comparison(
     payload: GrComparisonRequest,
     officer: Officer = Depends(get_current_officer),
 ) -> GrComparisonResponse:
     """
-    Purely descriptive, fixed-attribute comparison (department, eligibility,
+    Purely descriptive, fixed-attribute comparison (department, summary,
     amount, effective date) across 2-4 officer-selected GRs, in the
     requested language. No conflict/redundancy verdict of any kind -- does
     not use or call conflict_detection logic. No persistence -- returned
@@ -1423,19 +1517,38 @@ def gr_comparison(
     """
     grs = _fetch_full_gr_texts(payload.gr_ids)
 
-    comparison_text = llm.call_model(
+    raw_reply = llm.call_model(
         prompts.GR_COMPARISON,
         prompts.build_gr_comparison_message(
             [{"gr_id": g["gr_id"], "text": g["text"]} for g in grs], payload.language
         ),
-        # Same rationale as gr_summary's timeout override above.
+        # response_schema constrains gemma3:4b's output to valid JSON matching
+        # GR_COMPARISON_SCHEMA -- see that schema's comment for why (three
+        # prompt-only attempts at getting the model to hand-format the final
+        # text layout each failed differently; this route now builds that
+        # layout itself via _format_comparison_text). Same
+        # timeout/base_url/model rationale as gr_summary above.
+        response_schema=prompts.GR_COMPARISON_SCHEMA,
+        # Same rationale as gr_summary's num_predict/num_ctx above -- worked
+        # fine at 2 GRs without them, but up to 4 GRs means up to 16 cells +
+        # 4 notes, which could plausibly hit the same ceiling.
+        num_predict=4096,
+        num_ctx=16384,
         timeout=300.0,
+        base_url=_LOCAL_OLLAMA_BASE_URL,
+        model=_LOCAL_OLLAMA_MODEL,
     )
+    parsed = llm.parse_json_reply(raw_reply)
+    if not parsed or not isinstance(parsed, dict) or not parsed.get("cells"):
+        raise HTTPException(
+            status_code=502,
+            detail="GR comparison generation failed -- the model did not return valid structured output.",
+        )
 
     return GrComparisonResponse(
         language=payload.language,
         gr_ids=payload.gr_ids,
-        comparison_text=comparison_text,
+        comparison_text=_format_comparison_text(parsed, payload.gr_ids, payload.language),
     )
 
 
