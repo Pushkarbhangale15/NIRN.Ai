@@ -13,6 +13,8 @@ const translations = {
     nav_history: "History",
     nav_approval: "Approval",
     nav_admin: "Admin",
+    nav_gr_summary: "GR Summary",
+    nav_gr_comparison: "GR Comparison",
     nav_login: "Officer Sign In",
     nav_logout: "Sign Out",
 
@@ -422,6 +424,8 @@ const translations = {
     nav_history: "इतिहास",
     nav_approval: "मंजूरी",
     nav_admin: "प्रशासन",
+    nav_gr_summary: "जीआर सारांश",
+    nav_gr_comparison: "जीआर तुलना",
     nav_login: "अधिकारी लॉगिन",
     nav_logout: "साइन आउट",
 

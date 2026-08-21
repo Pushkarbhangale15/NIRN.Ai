@@ -213,7 +213,12 @@ _MAX_RETRIES = 3
 _BASE_BACKOFF = 2.0   # seconds; doubles each retry
 
 
-def _call_ollama(system_prompt: str, user_message: str, response_schema: Optional[dict] = None) -> tuple[str, bool]:
+def _call_ollama(
+    system_prompt: str,
+    user_message: str,
+    response_schema: Optional[dict] = None,
+    timeout: float = 120.0,
+) -> tuple[str, bool]:
     """
     Send a request to a locally running Ollama instance.
     Returns (text_response, is_real_llm_response).
@@ -222,6 +227,11 @@ def _call_ollama(system_prompt: str, user_message: str, response_schema: Optiona
     Schema) instead of the bare "json" string -- this constrains generation to match the
     schema's shape (e.g. an array of exactly N objects), which plain prompt instructions alone
     are not reliable enough to guarantee on a small local model.
+
+    timeout defaults to 120.0 -- the value every existing caller has always gotten, unchanged.
+    Callers sending unusually large prompts (e.g. GR Summary/Comparison's up-to-4-full-GR-texts
+    input, confirmed to exceed 120s and hit a read timeout during testing on 2026-08-21) can pass
+    a longer value explicitly; this does not change the default for anyone else.
     """
     url = f"{settings.OLLAMA_BASE_URL}/api/chat"
     need_json = "json" in system_prompt.lower() and "drafting officer" not in system_prompt.lower()
@@ -249,7 +259,7 @@ def _call_ollama(system_prompt: str, user_message: str, response_schema: Optiona
     last_exc: Optional[Exception] = None
     for attempt in range(_OLLAMA_RETRIES + 1):
         try:
-            response = httpx.post(url, json=payload, timeout=120.0)  # local can be slow on first token
+            response = httpx.post(url, json=payload, timeout=timeout)  # local can be slow on first token
             response.raise_for_status()
             text = response.json()["message"]["content"]
             return text, True
@@ -429,15 +439,30 @@ def sanitize_llm_text(text: str) -> str:
     return cleaned
 
 
-def call_model(system_prompt: str, user_message: str, response_schema: Optional[dict] = None) -> str:
-    raw = _call_model_raw(system_prompt, user_message, response_schema)
+def call_model(
+    system_prompt: str,
+    user_message: str,
+    response_schema: Optional[dict] = None,
+    timeout: float = 120.0,
+) -> str:
+    """
+    timeout only affects the Ollama path (default 120.0, unchanged for every
+    existing caller); the Gemini path keeps its own fixed 45.0s timeout
+    regardless of this argument -- see _call_model_raw.
+    """
+    raw = _call_model_raw(system_prompt, user_message, response_schema, timeout)
     if raw:
         return sanitize_llm_text(raw)
     return raw
 
 
 
-def _call_model_raw(system_prompt: str, user_message: str, response_schema: Optional[dict] = None) -> str:
+def _call_model_raw(
+    system_prompt: str,
+    user_message: str,
+    response_schema: Optional[dict] = None,
+    timeout: float = 120.0,
+) -> str:
     """
     Send one request to the active LLM provider and return its raw text reply.
 
@@ -452,7 +477,7 @@ def _call_model_raw(system_prompt: str, user_message: str, response_schema: Opti
         cached = _cache.get(provider, system_prompt, user_message)
         if cached is not None:
             return cached
-        text, is_real = _call_ollama(system_prompt, user_message, response_schema)
+        text, is_real = _call_ollama(system_prompt, user_message, response_schema, timeout)
         if is_real:
             _cache.set(provider, system_prompt, user_message, text)
         return text

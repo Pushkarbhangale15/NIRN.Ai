@@ -90,6 +90,11 @@ from schemas import (
     ComparisonResponse,
     ClauseExplanationRequest,
     ClauseExplanationResponse,
+    GrSummaryRequest,
+    GrSummaryResponse,
+    GrSummaryItem,
+    GrComparisonRequest,
+    GrComparisonResponse,
 )
 
 logger = logging.getLogger("nirn.routes")
@@ -1315,6 +1320,123 @@ def copilot_explain_clause(payload: ClauseExplanationRequest) -> ClauseExplanati
     explanation = llm.call_model(system_prompt, user_msg)
 
     return ClauseExplanationResponse(explanation=explanation)
+
+
+# =====================================================================
+# GR Summary / GR Comparison -- demo-scoped, additive features.
+#
+# Independent of copilot_compare()/COPILOT_COMPARE above: own schemas
+# (GrSummaryRequest/Response, GrComparisonRequest/Response), own prompt
+# functions (prompts.GR_SUMMARY, prompts.GR_COMPARISON), no shared code
+# path. No persistence -- results are returned live in the response only,
+# same as copilot_compare's existing (unwired) pattern.
+# =====================================================================
+
+def _fetch_full_gr_texts(gr_ids: List[str]) -> List[dict]:
+    """
+    Fetches full OCR text for each gr_id via the existing corpus lookup
+    (retrieval.get_full_ocr -- the same function GET /api/corpus/{gr_id}/ocr
+    uses, and what Search.jsx's own "View source" already calls). Raises
+    404 for the first gr_id not found in the corpus.
+    """
+    grs = []
+    for gr_id in gr_ids:
+        full = retrieval.get_full_ocr(gr_id)
+        if not full:
+            raise HTTPException(status_code=404, detail=f"GR {gr_id} not found in corpus")
+        grs.append({"gr_id": gr_id, "text": full["text"], "department": full["department"], "title": full["title"]})
+    return grs
+
+
+@router.post("/api/gr/summary", response_model=GrSummaryResponse, tags=["gr-tools"])
+def gr_summary(
+    payload: GrSummaryRequest,
+    officer: Officer = Depends(get_current_officer),
+) -> GrSummaryResponse:
+    """
+    Structured per-GR breakdown (eligibility, provisions, issuing
+    department, GR number, effective date) for up to 4 officer-selected
+    GRs, in the requested language. No persistence -- returned live.
+    """
+    grs = _fetch_full_gr_texts(payload.gr_ids)
+
+    raw_reply = llm.call_model(
+        prompts.GR_SUMMARY,
+        prompts.build_gr_summary_message(
+            [{"gr_id": g["gr_id"], "text": g["text"]} for g in grs], payload.language
+        ),
+        # Up to 4 full GR texts is a much larger prompt than any existing
+        # call in this codebase sends -- confirmed to exceed the default
+        # 120s timeout during testing on 2026-08-21. Only this call site's
+        # default changes; every existing caller of llm.call_model() keeps
+        # its original 120.0s (or Gemini's fixed 45.0s) unchanged.
+        timeout=300.0,
+    )
+    parsed = llm.parse_json_reply(raw_reply)
+    if not parsed or not isinstance(parsed, list):
+        raise HTTPException(
+            status_code=502,
+            detail="GR summary generation failed -- the model did not return valid structured output.",
+        )
+
+    not_specified = "Not specified in the source text."
+    items = []
+    for i, g in enumerate(grs):
+        # Match the parsed entry back to this GR by gr_id first (robust to
+        # the model reordering), falling back to positional order if a
+        # gr_id didn't round-trip cleanly in the reply.
+        entry = next((p for p in parsed if isinstance(p, dict) and p.get("gr_id") == g["gr_id"]), None)
+        if entry is None and i < len(parsed) and isinstance(parsed[i], dict):
+            entry = parsed[i]
+        entry = entry or {}
+
+        # Title/department/GR number/issue date come from the corpus (ground
+        # truth already on file), not the LLM -- only eligibility/provisions/
+        # effective_date require reading the full text, so only those are
+        # LLM-sourced.
+        hit = retrieval.lookup_by_gr_number(g["gr_id"])
+        items.append(GrSummaryItem(
+            gr_id=g["gr_id"],
+            title=(hit.title if hit else g["title"]),
+            department=(hit.department if hit else g["department"]),
+            gr_number=(hit.gr_number if hit else None),
+            issued_on=(hit.issued_on if hit else None),
+            eligibility=entry.get("eligibility") or not_specified,
+            provisions=entry.get("provisions") or not_specified,
+            effective_date=entry.get("effective_date") or not_specified,
+        ))
+
+    return GrSummaryResponse(language=payload.language, items=items)
+
+
+@router.post("/api/gr/compare", response_model=GrComparisonResponse, tags=["gr-tools"])
+def gr_comparison(
+    payload: GrComparisonRequest,
+    officer: Officer = Depends(get_current_officer),
+) -> GrComparisonResponse:
+    """
+    Purely descriptive, fixed-attribute comparison (department, eligibility,
+    amount, effective date) across 2-4 officer-selected GRs, in the
+    requested language. No conflict/redundancy verdict of any kind -- does
+    not use or call conflict_detection logic. No persistence -- returned
+    live.
+    """
+    grs = _fetch_full_gr_texts(payload.gr_ids)
+
+    comparison_text = llm.call_model(
+        prompts.GR_COMPARISON,
+        prompts.build_gr_comparison_message(
+            [{"gr_id": g["gr_id"], "text": g["text"]} for g in grs], payload.language
+        ),
+        # Same rationale as gr_summary's timeout override above.
+        timeout=300.0,
+    )
+
+    return GrComparisonResponse(
+        language=payload.language,
+        gr_ids=payload.gr_ids,
+        comparison_text=comparison_text,
+    )
 
 
 @router.post("/api/conflicts/detect", response_model=List[ConflictReportItem], tags=["conflicts"])

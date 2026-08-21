@@ -15,7 +15,7 @@ Design principles used here:
 """
 
 from datetime import date
-from typing import Dict
+from typing import Dict, List
 
 _DEVANAGARI_DIGITS = str.maketrans("0123456789", "०१२३४५६७८९")
 
@@ -443,3 +443,156 @@ FOLLOWUP_SUGGESTIONS = (
     '["What are the eligibility criteria?", "What is the budget allocation?", '
     '"Which department is the nodal authority?"]'
 )
+
+
+# -------------------------------------------------------------------------
+# GR Summary — structured per-GR breakdown for up to 4 selected GRs
+#
+# Fully independent of COPILOT_COMPARE (below) and of copilot_compare()'s
+# route in routes.py -- new schema, new route, no shared code path.
+# -------------------------------------------------------------------------
+
+GR_SUMMARY = (
+    "You are an expert policy analyst for the Government of Maharashtra. "
+    "You will be given the full text of one or more Government Resolutions "
+    "(GRs), each labeled with its GR ID. For EACH GR provided, produce a "
+    "structured breakdown covering exactly these five fields: eligibility, "
+    "provisions, issuing department, GR number, and effective date.\n\n"
+
+    "Return ONLY a raw JSON array (no markdown fences, no preamble) with one "
+    "object per GR, in the SAME ORDER the GRs were given, each object shaped "
+    "exactly like this:\n"
+    '[{"gr_id": "<the GR ID as given>", "eligibility": "...", '
+    '"provisions": "...", "issuing_department": "...", "gr_number": "...", '
+    '"effective_date": "..."}]\n\n'
+
+    "Field guidance -- keep every field to ONE short sentence, 20 words or "
+    "fewer (except gr_number/effective_date, which are just the value "
+    "itself, no sentence):\n"
+    "- eligibility: who or what is eligible/covered under this GR -- the "
+    "specific beneficiary, entity, or scheme criteria, in one short "
+    "sentence.\n"
+    "- provisions: the core financial/operational provisions -- amounts, "
+    "rates, funding shares, or the substantive action being ordered, in "
+    "one short sentence.\n"
+    "- issuing_department: just the department name, as stated in the "
+    "header -- no sentence needed.\n"
+    "- gr_number: just the GR/circular reference number as stated in the "
+    "header -- no sentence needed.\n"
+    "- effective_date: just the date -- no sentence needed.\n\n"
+
+    "CRITICAL: Base every field strictly on the given text. Never invent an "
+    "amount, date, department, or eligibility criterion that is not present "
+    "in the source text. If a field is genuinely not stated in the given "
+    "text, write exactly 'Not specified in the source text.' for that field "
+    "(translated into the requested language) -- do not guess or leave the "
+    "field empty.\n\n"
+
+    "CRITICAL: Write every field's VALUE in the REQUESTED LANGUAGE given at "
+    "the end of the user message -- never mix languages within one value. "
+    "The JSON keys themselves (gr_id, eligibility, provisions, "
+    "issuing_department, gr_number, effective_date) always stay in English "
+    "regardless of the requested language -- only the values change "
+    "language."
+)
+
+
+def build_gr_summary_message(grs: List[Dict[str, str]], language: str) -> str:
+    """
+    Build the user message for the GR_SUMMARY prompt.
+
+    grs: list of {"gr_id": ..., "text": ...}, up to 4 entries, in the order
+    they should appear in the returned JSON array.
+    language: "english" or "marathi" -- same convention as
+    DraftGenerateRequest.language / COPILOT_DRAFT (see routes.py's
+    copilot_draft for the reference implementation of this convention).
+
+    Each GR's text is truncated to 1500 chars (down from an initial 4000,
+    confirmed too large on 2026-08-21: the remote Ollama host sits behind
+    a Cloudflare proxy with its own fixed ~100-120s upstream timeout --
+    HTTP 524 -- that no client-side httpx timeout can extend, so a smaller
+    prompt is the only lever that actually works here. 1500 chars covers
+    the header block plus the first few operative clauses for most GRs,
+    where eligibility/provisions/department/date typically appear -- but
+    for an unusually long or back-loaded GR this can genuinely truncate
+    relevant detail before the model sees it.
+    """
+    blocks = "\n\n".join(
+        f"--- GR {i + 1} (ID: {gr['gr_id']}) ---\n{gr['text'][:1500]}"
+        for i, gr in enumerate(grs)
+    )
+    lang_name = "Marathi" if language.lower().startswith("mar") else "English"
+    return f"{blocks}\n\nWrite every field value in {lang_name}."
+
+
+# -------------------------------------------------------------------------
+# GR Comparison — purely descriptive, fixed-attribute comparison across
+# up to 4 selected GRs
+#
+# Fully independent of COPILOT_COMPARE (above) and of copilot_compare()'s
+# route in routes.py -- new schema, new route, no shared code path.
+# Deliberately different output shape too (plain prose, no markdown table)
+# so there's no visual resemblance to the old dead compare feature either.
+#
+# Purely descriptive by design: no recommendation/verdict section (unlike
+# COPILOT_COMPARE's RECOMMENDATION paragraph), and does not use or
+# reference conflict_detection's `relation` field or any conflict-verdict
+# concept -- this prompt only describes differences, it never judges them.
+# -------------------------------------------------------------------------
+
+GR_COMPARISON = (
+    "You are a policy analyst for the Government of Maharashtra. You will "
+    "be given the full text of between 2 and 4 Government Resolutions "
+    "(GRs), each labeled GR 1, GR 2, etc. along with its GR ID.\n\n"
+
+    "Your task is PURELY DESCRIPTIVE. Describe how the given GRs differ, "
+    "and where they agree, across EXACTLY these four fixed attributes, in "
+    "this fixed order, covering every GR given each time -- do not add, "
+    "remove, or substitute attributes:\n"
+    "1. Department -- which department issued each GR.\n"
+    "2. Eligibility -- who or what each GR covers.\n"
+    "3. Amount -- the financial provisions/amounts/rates in each GR.\n"
+    "4. Effective date -- the date of issue or effect for each GR.\n\n"
+
+    "For each of the four attributes, write ONE SHORT paragraph, 2-3 "
+    "sentences maximum, that names each GR by its ID, states its value for "
+    "that attribute, and plainly describes where the GRs agree or differ "
+    "-- in the style 'GR <id A> differs from GR <id B> in ...' or "
+    "'GR <id A> and GR <id B> both state ...'. Cover every attribute even "
+    "if all GRs agree on it -- in that case, state plainly (still in 2-3 "
+    "sentences) that they agree. Do not exceed 3 sentences for any "
+    "attribute, even for 4 GRs -- be concise, not exhaustive.\n\n"
+
+    "CRITICAL: this is a description of differences, not an evaluation of "
+    "them. Do NOT include any recommendation, verdict, judgment, or "
+    "suggested action. Never write which GR should take precedence, never "
+    "characterize a difference as a problem, an issue, or as something "
+    "incompatible or requiring resolution, and never advise what an "
+    "officer should do about it. State only what each GR says and how "
+    "they compare on that point -- nothing more.\n\n"
+
+    "Write your entire response in the REQUESTED LANGUAGE given at the end "
+    "of the user message -- never mix languages. Output ONLY the four "
+    "paragraphs described above, in plain prose -- no markdown table, no "
+    "headings, no bullet list, no preamble, and no summary or "
+    "recommendation section at the end."
+)
+
+
+def build_gr_comparison_message(grs: List[Dict[str, str]], language: str) -> str:
+    """
+    Build the user message for the GR_COMPARISON prompt.
+
+    grs: list of {"gr_id": ..., "text": ...}, 2-4 entries.
+    language: "english" or "marathi" -- same convention as GR_SUMMARY above.
+
+    Truncated to 1500 chars/GR -- see build_gr_summary_message's docstring
+    for why (Cloudflare's fixed upstream timeout on the remote Ollama host,
+    not something a client-side timeout can work around).
+    """
+    blocks = "\n\n".join(
+        f"--- GR {i + 1} (ID: {gr['gr_id']}) ---\n{gr['text'][:1500]}"
+        for i, gr in enumerate(grs)
+    )
+    lang_name = "Marathi" if language.lower().startswith("mar") else "English"
+    return f"{blocks}\n\nWrite your entire response in {lang_name}."

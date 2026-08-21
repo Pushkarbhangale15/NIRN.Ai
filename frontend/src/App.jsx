@@ -11,6 +11,8 @@ import Login from "./pages/Login.jsx";
 import History from "./pages/History.jsx";
 import Admin from "./pages/Admin.jsx";
 import Approval from "./pages/Approval.jsx";
+import GrSummary from "./pages/GrSummary.jsx";
+import GrComparison from "./pages/GrComparison.jsx";
 import { useLanguage } from "./LanguageContext.jsx";
 import { useAuth } from "./AuthContext.jsx";
 import { DraftProvider } from "./DraftContext.jsx";
@@ -145,6 +147,16 @@ function Navbar() {
             <NavLink to="/check-conflicts" className={({ isActive }) => (isActive ? "active" : "")}>
               {t('nav_check_conflicts')}
             </NavLink>
+            {!loading && isAuthenticated && (
+              <NavLink to="/gr-summary" className={({ isActive }) => (isActive ? "active" : "")}>
+                {t('nav_gr_summary')}
+              </NavLink>
+            )}
+            {!loading && isAuthenticated && (
+              <NavLink to="/gr-comparison" className={({ isActive }) => (isActive ? "active" : "")}>
+                {t('nav_gr_comparison')}
+              </NavLink>
+            )}
             {/* Rendered only once the role is known, so nothing flashes
                 into view and then disappears once auth resolves. */}
             {!loading && isAuthenticated && (
@@ -291,6 +303,28 @@ export default function App() {
               <PageWrapper>
                 <RequireAuth>
                   <History />
+                </RequireAuth>
+              </PageWrapper>
+            }
+          />
+
+          <Route
+            path="/gr-summary"
+            element={
+              <PageWrapper>
+                <RequireAuth>
+                  <GrSummary />
+                </RequireAuth>
+              </PageWrapper>
+            }
+          />
+
+          <Route
+            path="/gr-comparison"
+            element={
+              <PageWrapper>
+                <RequireAuth>
+                  <GrComparison />
                 </RequireAuth>
               </PageWrapper>
             }

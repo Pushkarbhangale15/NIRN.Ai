@@ -104,6 +104,20 @@ export const api = {
       body: JSON.stringify({ clause_text: clauseText, language }),
     }),
 
+  // ── GR Summary / GR Comparison ──────────────────────────────────
+  // Independent of copilotCompare above (own endpoints, own shapes).
+  getGrSummary: (grIds, language = "english") =>
+    request("/api/gr/summary", {
+      method: "POST",
+      body: JSON.stringify({ gr_ids: grIds, language }),
+    }),
+
+  getGrComparison: (grIds, language = "english") =>
+    request("/api/gr/compare", {
+      method: "POST",
+      body: JSON.stringify({ gr_ids: grIds, language }),
+    }),
+
   searchKnowledge: (query, limit = 10) =>
     request(`/api/knowledge/search?q=${encodeURIComponent(query)}&limit=${limit}`),
 

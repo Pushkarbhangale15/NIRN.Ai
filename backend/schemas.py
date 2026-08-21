@@ -241,6 +241,46 @@ class ComparisonResponse(BaseModel):
     gr_id_2: str
     comparison_report: str
 
+
+# ---------------------------------------------------------------------
+# GR Summary / GR Comparison (multi-select, up to 4 GRs)
+#
+# Deliberately separate from ComparisonRequest/ComparisonResponse above
+# (which back the existing, unwired POST /api/copilot/compare route) --
+# these two features have their own schemas, own prompt functions, own
+# routes, and share no code path with the older compare endpoint.
+# `language` follows DraftGenerateRequest's convention ("english"/
+# "marathi", not the Language enum) since that's the exact pattern being
+# reused for bilingual output.
+# ---------------------------------------------------------------------
+
+class GrSummaryRequest(BaseModel):
+    gr_ids: List[str] = Field(..., min_length=1, max_length=4)
+    language: str = "english"
+
+class GrSummaryItem(BaseModel):
+    gr_id: str
+    title: str
+    department: str
+    gr_number: Optional[str] = None
+    issued_on: Optional[str] = None
+    eligibility: str
+    provisions: str
+    effective_date: str
+
+class GrSummaryResponse(BaseModel):
+    language: str
+    items: List[GrSummaryItem]
+
+class GrComparisonRequest(BaseModel):
+    gr_ids: List[str] = Field(..., min_length=2, max_length=4)
+    language: str = "english"
+
+class GrComparisonResponse(BaseModel):
+    language: str
+    gr_ids: List[str]
+    comparison_text: str
+
 class ClauseExplanationRequest(BaseModel):
     clause_text: str
     language: Language = Language.ENGLISH
