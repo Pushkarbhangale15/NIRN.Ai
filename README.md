@@ -6,6 +6,19 @@ It helps government officers draft new Government Resolutions, retrieve relevant
 
 ---
 
+## Contributors
+
+NIRN.Ai was developed collaboratively by:
+
+- **Pushkar Harishchandra Bhangale** — [@Pushkarbhangale15](https://github.com/Pushkarbhangale15)
+- **Prasad Aher** — project contributor
+- **Kumar Tambe** — [@KumarTambe](https://github.com/KumarTambe)
+- **Tanmay Shinde** — project contributor
+
+The repository history contains contributions from all four team members across the frontend, backend, semantic-search/FAISS pipeline, database/integration work, conflict detection, OCR, drafting, and workflow features.
+
+---
+
 ## ✨ Features
 
 - 📄 AI-assisted Government Resolution drafting with **Rich Text Editing (Tiptap)**, with a **Stop** button to cancel an in-flight generation
@@ -63,7 +76,6 @@ NIRN PRASAD/
 ├── mahGRs-main/              # raw GR corpus (gitignored, not required at runtime)
 ├── requirements.txt
 └── README.md
-```
 
 ---
 
