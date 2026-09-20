@@ -1,0 +1,32 @@
+{
+  "name": "nirn-ai-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tiptap/extension-color": "^3.29.1",
+    "@tiptap/extension-font-family": "^3.29.1",
+    "@tiptap/extension-highlight": "^3.29.2",
+    "@tiptap/extension-text-align": "^3.29.1",
+    "@tiptap/extension-text-style": "^3.29.1",
+    "@tiptap/extension-underline": "^3.29.1",
+    "@tiptap/pm": "^3.29.1",
+    "@tiptap/react": "^3.29.1",
+    "@tiptap/starter-kit": "^3.29.1",
+    "framer-motion": "^12.42.2",
+    "html2pdf.js": "^0.14.0",
+    "react": "^18.3.1",
+    "react-countup": "^6.5.3",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "vite": "^6.0.5"
+  }
+}

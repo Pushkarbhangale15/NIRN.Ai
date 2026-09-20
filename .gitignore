@@ -1,5 +1,60 @@
-venv/
+# Secrets — never commit these
+.env
+
+# macOS
+.DS_Store
+**/.DS_Store
+
+# Python
 __pycache__/
 *.pyc
-.env
+
+# Virtual environment
+venv/
+
+# Raw dataset
+mahGRs-main/
+
+# Generated artifacts — these are large binary files, rebuild locally
+embeddings/*.npy
+data/*.npy
+vector_db/*.faiss
+vector_db/*.pkl
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+data/embeddings.npy
+frontend/.vite/
+
+# Misc
 file structure.md
+response.json
+*.db
+backend/data/*.db
+backend/data/*.faiss
+backend/data/*.faiss.*
+backend/data/*.bak
+backend/data/*.pkl
+backend/data/metadata.json
+backend/data/metadata.txt
+
+# Alternate/backup FAISS index builds (backend/build_ivfpq.py, build_ivfsq.py)
+backend/data/*.ivf*
+backend/data/index_*.faiss
+
+# Glossary Generator temporary & large review files
+glossary_generator/logs/
+glossary_generator/checkpoint.json
+backend/data/glossary/review_candidates.json
+
+# Raw scanned-GR upload files (ocr_ingest/storage.py) — user-uploaded
+# binaries, not source; the queryable OCR results live in Postgres instead.
+backend/data/gr_uploads/
+
+
+data/chunks.pkl
+data/index.faiss
+data/index.faiss.flat.bak
+data/metadata.txt
