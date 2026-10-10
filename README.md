@@ -11,9 +11,9 @@ It helps government officers draft new Government Resolutions, retrieve relevant
 NIRN.Ai was developed collaboratively by:
 
 - **Pushkar Harishchandra Bhangale** — [@Pushkarbhangale15](https://github.com/Pushkarbhangale15)
-- **Prasad Aher** — project contributor
+- **Prasad Aher** — [@prasadaherzip](https://github.com/prasadaherzip)
 - **Kumar Tambe** — [@KumarTambe](https://github.com/KumarTambe)
-- **Tanmay Shinde** — project contributor
+- **Tanmay Shinde** — [@prime-com](https://github.com/prime-com)
 
 The repository history contains contributions from all four team members across the frontend, backend, semantic-search/FAISS pipeline, database/integration work, conflict detection, OCR, drafting, and workflow features.
 
